@@ -43,3 +43,14 @@ Para personalizar antes de rodar (em uma cópia local ou fork), edite o arquivo 
   - `SET_DEFAULT_SHELL`: `"true"` para rodar `chsh` automaticamente.
 - **Seção 3 (`install_all_custom_plugins`)**: adicione novos plugins externos com `install_custom_plugin "nome" "url-do-repo.git"`.
 - **Seção 4 (`configure_zshrc`)**: ajuste a lista `plugins=(...)`, variáveis de ambiente/PATH e os `alias` pessoais no final do arquivo.
+
+## Como testar no Docker para validação
+
+Para testar o script em um ambiente limpo sem alterar sua máquina, use um container Ubuntu descartável com a flag `--rm` (ele apaga tudo automaticamente ao sair com `exit`, garantindo que cada execução comece do zero) e montagem somente leitura (`:ro`):
+
+```bash
+docker run --rm -it -v "$PWD":/setup:ro ubuntu:latest bash -c "/setup/install_zsh_setup.sh && exec zsh"
+```
+
+*(Opcional: para remover também a imagem base do Ubuntu depois dos testes, rode `docker rmi ubuntu:latest`.)*
+
