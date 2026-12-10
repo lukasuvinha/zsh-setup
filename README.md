@@ -124,7 +124,7 @@ docker run --rm -it -v "$PWD":/setup:ro alpine:latest sh -c "/setup/install_zsh_
 
 ## Ainda não testado
 
-Testado até agora: instalação completa em Alpine (como root) e testes automatizados em Linux Mint com comandos simulados.
+Testado até agora: instalação completa em Alpine (como root) e testes automatizados em Ubuntu com comandos simulados.
 
 Falta testar em execução real:
 
