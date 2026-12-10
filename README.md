@@ -17,6 +17,8 @@ Script de instalação e configuração automatizada do **Zsh** + **Oh My Zsh** 
 
 ### Instalação rápida (sem clonar o repositório)
 
+*(Pré-requisito: `curl` instalado)*
+
 Copie e cole no terminal:
 
 ```bash
@@ -39,6 +41,7 @@ Para personalizar antes de rodar (em uma cópia local ou fork), edite o arquivo 
 
 - **Seção 0 (`CONFIGURAÇÕES EDITÁVEIS`)**:
   - `ZSH_THEME_NAME`: tema do Oh My Zsh (padrão: `"bira"`).
+  - `OHMYZSH_DIR` / `ZSH_CUSTOM_DIR`: diretórios de instalação do Oh My Zsh e plugins customizados.
   - `BACKUP_ZSHRC`: `"true"` para salvar backup do `~/.zshrc` atual antes de sobrescrever.
   - `SET_DEFAULT_SHELL`: `"true"` para rodar `chsh` automaticamente.
 - **Seção 3 (`install_all_custom_plugins`)**: adicione novos plugins externos com `install_custom_plugin "nome" "url-do-repo.git"`.
@@ -46,7 +49,7 @@ Para personalizar antes de rodar (em uma cópia local ou fork), edite o arquivo 
 
 ## Como testar no Docker para validação
 
-Para testar o script em um ambiente limpo sem alterar sua máquina, use um container Ubuntu descartável com a flag `--rm` (ele apaga tudo automaticamente ao sair com `exit`, garantindo que cada execução comece do zero) e montagem somente leitura (`:ro`):
+Para testar o script em um ambiente limpo sem alterar sua máquina, execute dentro da pasta do repositório (`zsh-setup`) usando um container Ubuntu descartável com a flag `--rm` (ele apaga tudo automaticamente ao sair com `exit`, garantindo que cada execução comece do zero) e montagem somente leitura (`:ro`):
 
 ```bash
 docker run --rm -it -v "$PWD":/setup:ro ubuntu:latest bash -c "/setup/install_zsh_setup.sh && exec zsh"

@@ -84,7 +84,7 @@ install_packages() {
     if command -v apt-get >/dev/null 2>&1; then
         $SUDO_CMD apt-get update
         # shellcheck disable=SC2086
-        $SUDO_CMD apt-get install -y $MISSING_PKGS
+        $SUDO_CMD env DEBIAN_FRONTEND=noninteractive apt-get install -y $MISSING_PKGS
     elif command -v dnf >/dev/null 2>&1; then
         # shellcheck disable=SC2086
         $SUDO_CMD dnf install -y $MISSING_PKGS
@@ -124,7 +124,7 @@ install_oh_my_zsh() {
     fi
 
     log_info "Instalando Oh My Zsh em ${OHMYZSH_DIR}..."
-    RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c \
+    ZSH="$OHMYZSH_DIR" RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c \
         "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
     log_ok "Oh My Zsh instalado."
 }
@@ -190,7 +190,7 @@ configure_zshrc() {
 # ==============================================================================
 
 # Caminho da instalação do Oh My Zsh
-export ZSH="\$HOME/.oh-my-zsh"
+export ZSH="${OHMYZSH_DIR}"
 
 # ------------------------------------------------------------------------------
 # TEMA
@@ -251,7 +251,12 @@ set_default_shell() {
     fi
 
     ZSH_BIN="$(command -v zsh)"
-    if [ "${SHELL:-}" = "$ZSH_BIN" ]; then
+    CURRENT_SHELL="${SHELL:-}"
+    if command -v getent >/dev/null 2>&1; then
+        CURRENT_SHELL="$(getent passwd "$(id -un)" | cut -d: -f7)"
+    fi
+
+    if [ "$CURRENT_SHELL" = "$ZSH_BIN" ]; then
         log_ok "Zsh já é o seu shell padrão (${ZSH_BIN})."
         return 0
     fi
