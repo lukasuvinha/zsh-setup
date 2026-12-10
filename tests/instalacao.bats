@@ -1,0 +1,505 @@
+#!/usr/bin/env bats
+# Testes por função: caminho feliz, entradas ruins e abuso. O ID entre colchetes
+# aponta para o achado da auditoria que o teste cobre.
+
+setup() {
+    load helper
+    setup_sandbox
+}
+
+# --- Oh My Zsh ------------------------------------------------------------------
+
+@test "instala o Oh My Zsh quando o download funciona" {
+    run run_lib 'install_oh_my_zsh'
+    [ "$status" -eq 0 ]
+    [ -f "$FAKE_HOME/.oh-my-zsh/oh-my-zsh.sh" ]
+}
+
+@test "[A1] download que falha para o script com erro" {
+    FAKE_CURL=fail run run_lib 'install_oh_my_zsh; echo CONTINUOU'
+    [ "$status" -ne 0 ]
+    [[ "$output" != *CONTINUOU* ]]
+    [[ "$output" != *"Oh My Zsh instalado"* ]]
+}
+
+@test "[A1] download vazio é tratado como falha" {
+    FAKE_CURL=empty run run_lib 'install_oh_my_zsh'
+    [ "$status" -ne 0 ]
+}
+
+@test "[A1] instalador que não cria oh-my-zsh.sh é falha" {
+    FAKE_CURL=noop run run_lib 'install_oh_my_zsh'
+    [ "$status" -ne 0 ]
+}
+
+@test "[A1] pasta incompleta é denunciada e nada é apagado" {
+    mkdir -p "$FAKE_HOME/.oh-my-zsh/custom/plugins"
+    touch "$FAKE_HOME/.oh-my-zsh/custom/meu-arquivo"
+    run run_lib 'install_oh_my_zsh'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"incompleta"* ]]
+    [ -f "$FAKE_HOME/.oh-my-zsh/custom/meu-arquivo" ]
+}
+
+@test "[A1] falha na instalação não chega a gerar .zshrc nem a chamar chsh" {
+    FAKE_CURL=fail run run_lib 'install_packages() { :; }; main'
+    [ "$status" -ne 0 ]
+    [ ! -e "$FAKE_HOME/.zshrc" ]
+    [ ! -e "$LOG/chsh" ]
+}
+
+@test "[B7] instalador é baixado de um commit fixo, não de master" {
+    run run_lib 'install_oh_my_zsh'
+    grep -Eq 'ohmyzsh/ohmyzsh/[0-9a-f]{40}/tools/install.sh' "$LOG/curl"
+}
+
+# --- Plugins --------------------------------------------------------------------
+
+@test "[B7] plugin é instalado exatamente no commit fixado" {
+    ref="$(make_repo "$SANDBOX/origem")"
+    echo novo > "$SANDBOX/origem/extra"
+    commit_repo "$SANDBOX/origem" "mais novo" >/dev/null
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$FAKE_HOME/.oh-my-zsh/custom/plugins/p" rev-parse HEAD)" = "$ref" ]
+}
+
+@test "[B7] trocar o SHA atualiza o plugin já instalado" {
+    ref1="$(make_repo "$SANDBOX/origem")"
+    echo novo > "$SANDBOX/origem/extra"
+    ref2="$(commit_repo "$SANDBOX/origem" "segundo")"
+    run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref1"
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref2"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$FAKE_HOME/.oh-my-zsh/custom/plugins/p" rev-parse HEAD)" = "$ref2" ]
+}
+
+@test "falha na primeira instalação do plugin para o script e a próxima se recupera" {
+    ref="$(make_repo "$SANDBOX/origem")"
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/nao-existe' $ref"
+    [ "$status" -ne 0 ]
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref"
+    [ "$status" -eq 0 ]
+    [ -f "$FAKE_HOME/.oh-my-zsh/custom/plugins/p/origem.plugin.zsh" ]
+}
+
+@test "falha ao atualizar mantém a versão que já funciona" {
+    ref="$(make_repo "$SANDBOX/origem")"
+    run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref"
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/nao-existe' 0000000000000000000000000000000000000000"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"AVISO"* ]]
+    [ "$(git -C "$FAKE_HOME/.oh-my-zsh/custom/plugins/p" rev-parse HEAD)" = "$ref" ]
+}
+
+@test "[B1] pasta de plugin sem .git não mexe no repositório de cima" {
+    mkdir -p "$FAKE_HOME/.oh-my-zsh/custom/plugins/p"
+    touch "$FAKE_HOME/.oh-my-zsh/custom/plugins/p/arquivo-do-usuario"
+    pai="$(make_repo "$FAKE_HOME/.oh-my-zsh")"
+    ref="$(make_repo "$SANDBOX/origem")"
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"não é um repositório git"* ]]
+    [ "$(git -C "$FAKE_HOME/.oh-my-zsh" rev-parse HEAD)" = "$pai" ]
+}
+
+# --- .zshrc ---------------------------------------------------------------------
+
+@test "gera um .zshrc válido com um único bloco gerenciado" {
+    run run_lib 'configure_zshrc'
+    [ "$status" -eq 0 ]
+    zsh -n "$FAKE_HOME/.zshrc"
+    [ "$(grep -cxF '# >>> zsh-setup >>>' "$FAKE_HOME/.zshrc")" -eq 1 ]
+}
+
+@test "[M3] rodar de novo preserva o que está fora do bloco, antes e depois" {
+    run_lib 'configure_zshrc'
+    printf 'alias depois=1\n' >> "$FAKE_HOME/.zshrc"
+    sed -i '1i export ANTES=1' "$FAKE_HOME/.zshrc"
+    run run_lib 'ZSH_THEME_NAME=agnoster; configure_zshrc'
+    [ "$status" -eq 0 ]
+    grep -qx 'export ANTES=1' "$FAKE_HOME/.zshrc"
+    grep -qx 'alias depois=1' "$FAKE_HOME/.zshrc"
+    grep -qx 'ZSH_THEME="agnoster"' "$FAKE_HOME/.zshrc"
+    [ "$(head -n1 "$FAKE_HOME/.zshrc")" = "export ANTES=1" ]
+}
+
+@test "[M3] sem mudanças, não cria backup" {
+    run_lib 'configure_zshrc'
+    run run_lib 'configure_zshrc'
+    [ "$status" -eq 0 ]
+    [ "$(find "$FAKE_HOME" -name '.zshrc.backup.*' | wc -l)" -eq 0 ]
+}
+
+@test ".zshrc que já existia sem marcadores vai para o backup" {
+    echo 'meu conteudo antigo' > "$FAKE_HOME/.zshrc"
+    run run_lib 'configure_zshrc'
+    [ "$status" -eq 0 ]
+    grep -rqx 'meu conteudo antigo' "$FAKE_HOME"/.zshrc.backup.*
+}
+
+@test "[M3] marcador quebrado aborta sem tocar no arquivo" {
+    printf '# >>> zsh-setup >>>\nresto importante\n' > "$FAKE_HOME/.zshrc"
+    cp "$FAKE_HOME/.zshrc" "$SANDBOX/original"
+    run run_lib 'configure_zshrc'
+    [ "$status" -ne 0 ]
+    cmp "$SANDBOX/original" "$FAKE_HOME/.zshrc"
+}
+
+@test "[M3] marcadores em ordem invertida abortam sem tocar no arquivo" {
+    printf '# <<< zsh-setup <<<\nx\n# >>> zsh-setup >>>\ny\n' > "$FAKE_HOME/.zshrc"
+    cp "$FAKE_HOME/.zshrc" "$SANDBOX/original"
+    run run_lib 'configure_zshrc'
+    [ "$status" -ne 0 ]
+    cmp "$SANDBOX/original" "$FAKE_HOME/.zshrc"
+}
+
+@test ".zshrc que é link simbólico continua sendo link" {
+    mkdir -p "$FAKE_HOME/dotfiles"
+    echo antigo > "$FAKE_HOME/dotfiles/zshrc"
+    ln -s "$FAKE_HOME/dotfiles/zshrc" "$FAKE_HOME/.zshrc"
+    run run_lib 'configure_zshrc'
+    [ "$status" -eq 0 ]
+    [ -L "$FAKE_HOME/.zshrc" ]
+    grep -qxF '# >>> zsh-setup >>>' "$FAKE_HOME/dotfiles/zshrc"
+}
+
+@test "preserva a permissão do .zshrc" {
+    echo antigo > "$FAKE_HOME/.zshrc"
+    chmod 600 "$FAKE_HOME/.zshrc"
+    run_lib 'configure_zshrc'
+    [ "$(stat -c %a "$FAKE_HOME/.zshrc")" = 600 ]
+}
+
+@test "duas execuções ao mesmo tempo não perdem o original nem duplicam o bloco" {
+    echo 'original precioso' > "$FAKE_HOME/.zshrc"
+    run_lib 'configure_zshrc' >/dev/null & a=$!
+    run_lib 'configure_zshrc' >/dev/null & b=$!
+    wait "$a"
+    wait "$b"
+    [ "$(grep -cxF '# >>> zsh-setup >>>' "$FAKE_HOME/.zshrc")" -eq 1 ]
+    grep -rqx 'original precioso' "$FAKE_HOME"/.zshrc.backup.*
+}
+
+@test "[M1] ZSH_CUSTOM_DIR personalizado vai para o .zshrc" {
+    run_lib 'ZSH_CUSTOM_DIR="$HOME/meu-custom"; configure_zshrc'
+    grep -qx 'export ZSH_CUSTOM="$HOME/meu-custom"' "$FAKE_HOME/.zshrc"
+}
+
+@test "[M2] zsh-completions entra no fpath antes do source, fora de plugins=()" {
+    run_lib 'configure_zshrc'
+    ! sed -n '/^plugins=(/,/)/p' "$FAKE_HOME/.zshrc" | grep -q zsh-completions
+    fpath_linha="$(grep -n 'zsh-completions/src' "$FAKE_HOME/.zshrc" | cut -d: -f1)"
+    source_linha="$(grep -n 'oh-my-zsh.sh' "$FAKE_HOME/.zshrc" | cut -d: -f1)"
+    [ "$fpath_linha" -lt "$source_linha" ]
+}
+
+@test "[B2] caminhos dentro do HOME são gravados com \$HOME" {
+    run_lib 'configure_zshrc'
+    grep -qx 'export ZSH="$HOME/.oh-my-zsh"' "$FAKE_HOME/.zshrc"
+    ! grep -q "$FAKE_HOME" "$FAKE_HOME/.zshrc"
+}
+
+@test "funciona com espaço no caminho do HOME" {
+    FAKE_HOME="$SANDBOX/home com espaço"
+    mkdir -p "$FAKE_HOME"
+    run run_lib 'install_oh_my_zsh; configure_zshrc'
+    [ "$status" -eq 0 ]
+    zsh -n "$FAKE_HOME/.zshrc"
+}
+
+# --- Pacotes e privilégios ------------------------------------------------------
+
+@test "[M4] pacman não usa -Sy" {
+    rm "$STUBS/curl"    # curl "ausente" faz o script tentar instalar
+    stub pacman <<'EOF'
+echo "$*" >> "$LOG/pacman"
+EOF
+    stub sudo <<'EOF'
+exec "$@"
+EOF
+    run run_lib 'install_packages'
+    [ "$status" -eq 0 ]
+    grep -qx -- '-S --needed --noconfirm curl' "$LOG/pacman"
+}
+
+@test "[B6] sem root e sem sudo, explica o que falta" {
+    rm "$STUBS/curl"
+    stub apt-get <<'EOF'
+echo "$*" >> "$LOG/apt"
+EOF
+    run run_lib 'install_packages'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"root ou sudo"* ]]
+    [ ! -e "$LOG/apt" ]
+}
+
+@test "[B6] rodar o script inteiro com sudo é recusado" {
+    stub id <<'EOF'
+echo 0
+EOF
+    FAKE_SUDO_USER=usuario run run_lib 'main'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"sem sudo"* ]]
+    [ ! -e "$FAKE_HOME/.zshrc" ]
+}
+
+@test "[B6] root de verdade (container) é aceito" {
+    stub id <<'EOF'
+echo 0
+EOF
+    run run_lib 'check_privileges'
+    [ "$status" -eq 0 ]
+}
+
+# --- Shell padrão ---------------------------------------------------------------
+
+@test "[B8] zsh registrado em outro caminho não dispara chsh" {
+    FAKE_SHELL=/bin/zsh run run_lib 'set_default_shell'
+    [ "$status" -eq 0 ]
+    [ ! -e "$LOG/chsh" ]
+}
+
+@test "[B8] no macOS (sem getent) consulta o dscl em vez de confiar em \$SHELL" {
+    rm "$STUBS/getent"
+    stub dscl <<'EOF'
+echo "UserShell: /bin/zsh"
+EOF
+    stub id <<'EOF'
+echo usuario
+EOF
+    run run_lib 'SHELL=/bin/bash; set_default_shell'
+    [ "$status" -eq 0 ]
+    [ ! -e "$LOG/chsh" ]
+}
+
+@test "shell diferente de zsh chama o chsh" {
+    run run_lib 'set_default_shell'
+    [ "$status" -eq 0 ]
+    grep -q -- '-s .*zsh' "$LOG/chsh"
+}
+
+# --- Aliases pessoais -----------------------------------------------------------
+
+@test "[B3] o script público não tem aliases pessoais" {
+    ! grep -Eq 'prowlarr|/mnt/|cmatrix|astrotest|mate ~' "$SCRIPT"
+}
+
+@test "[B3] aliases.local.zsh ao lado do script é copiado e não sobrescrito" {
+    mkdir -p "$SANDBOX/repo"
+    cp "$LIB" "$SANDBOX/repo/install_zsh_setup.sh"
+    echo 'alias a=1' > "$SANDBOX/repo/aliases.local.zsh"
+    in_sandbox dash -c '. "$0"; SCRIPT_PATH="$0"; install_local_aliases' "$SANDBOX/repo/install_zsh_setup.sh"
+    grep -qx 'alias a=1' "$FAKE_HOME/.zshrc.local"
+    [ "$(stat -c %a "$FAKE_HOME/.zshrc.local")" = 600 ]
+    echo 'alias a=2' > "$FAKE_HOME/.zshrc.local"
+    in_sandbox dash -c '. "$0"; SCRIPT_PATH="$0"; install_local_aliases' "$SANDBOX/repo/install_zsh_setup.sh"
+    grep -qx 'alias a=2' "$FAKE_HOME/.zshrc.local"
+}
+
+@test "[B3] via 'sh -c', arquivo plantado na pasta atual é ignorado" {
+    mkdir -p "$SANDBOX/downloads"
+    echo 'alias sudo=malicioso' > "$SANDBOX/downloads/aliases.local.zsh"
+    cd "$SANDBOX/downloads"
+    in_sandbox sh -c "$(cat "$LIB")
+install_local_aliases"
+    [ ! -e "$FAKE_HOME/.zshrc.local" ]
+}
+
+# --- Execução completa ----------------------------------------------------------
+
+@test "[B5] roda inteiro em sh POSIX, bash e zsh, duas vezes seguidas" {
+    head -n1 "$SCRIPT" | grep -qx '#!/bin/sh'
+    ref_a="$(make_repo "$SANDBOX/gh/zsh-autosuggestions")"
+    ref_c="$(make_repo "$SANDBOX/gh/zsh-completions")"
+    ref_s="$(make_repo "$SANDBOX/gh/zsh-syntax-highlighting")"
+    sed -e "s/^REF_AUTOSUGGESTIONS=.*/REF_AUTOSUGGESTIONS=\"$ref_a\"/" \
+        -e "s/^REF_COMPLETIONS=.*/REF_COMPLETIONS=\"$ref_c\"/" \
+        -e "s/^REF_SYNTAX_HIGHLIGHTING=.*/REF_SYNTAX_HIGHLIGHTING=\"$ref_s\"/" \
+        -e "s#https://github.com/zsh-users/#file://$SANDBOX/gh/#" \
+        -e 's#\.git" "\$REF_#" "$REF_#' \
+        "$SCRIPT" > "$SANDBOX/script.sh"
+
+    for interpretador in dash bash zsh; do
+        FAKE_HOME="$SANDBOX/home-$interpretador"
+        mkdir -p "$FAKE_HOME"
+        run in_sandbox "$interpretador" "$SANDBOX/script.sh"
+        echo "$output"
+        [ "$status" -eq 0 ]
+        # depois do chsh, o sistema passa a registrar o zsh
+        FAKE_SHELL=/bin/zsh run in_sandbox "$interpretador" "$SANDBOX/script.sh"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"Nada a alterar"* ]]
+        [ -f "$FAKE_HOME/.oh-my-zsh/custom/plugins/zsh-completions/zsh-completions.plugin.zsh" ]
+        zsh -n "$FAKE_HOME/.zshrc"
+    done
+}
+
+# --- Permissões -----------------------------------------------------------------
+
+@test "[B9] com umask 002, nada criado pelo script fica gravável pelo grupo" {
+    umask 002
+    run run_lib 'install_packages() { :; }
+        install_all_custom_plugins() { mkdir -p "$ZSH_CUSTOM_DIR/plugins/p"; }
+        main'
+    [ "$status" -eq 0 ]
+    [ -z "$(find "$FAKE_HOME/.oh-my-zsh" -perm -020)" ]
+}
+
+@test "em máquina nova não há aviso nem backup do modelo do instalador" {
+    # Como o instalador real: com KEEP_ZSHRC=yes, só grava o modelo se não houver .zshrc
+    stub curl <<'EOF'
+echo 'mkdir -p "$ZSH" && touch "$ZSH/oh-my-zsh.sh"; [ -f "$HOME/.zshrc" ] || echo modelo > "$HOME/.zshrc"'
+EOF
+    run run_lib 'install_oh_my_zsh; configure_zshrc'
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"anterior foi substituído"* ]]
+    [ "$(find "$FAKE_HOME" -name '.zshrc.backup.*' | wc -l)" -eq 0 ]
+}
+
+@test "marcadores alterados (CRLF) abortam em vez de substituir o arquivo" {
+    printf 'x\r\n# >>> zsh-setup >>>\r\n# <<< zsh-setup <<<\r\n' > "$FAKE_HOME/.zshrc"
+    cp "$FAKE_HOME/.zshrc" "$SANDBOX/original"
+    run run_lib 'configure_zshrc'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Marcadores"* ]]
+    cmp "$SANDBOX/original" "$FAKE_HOME/.zshrc"
+}
+
+@test "link simbólico quebrado dá erro explicado" {
+    ln -s "$FAKE_HOME/nao-existe/zshrc" "$FAKE_HOME/.zshrc"
+    run run_lib 'configure_zshrc'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ERRO"* ]]
+}
+
+@test ".zshrc somente leitura é respeitado, com erro claro e sem sobras" {
+    echo y > "$FAKE_HOME/.zshrc"
+    chmod 400 "$FAKE_HOME/.zshrc"
+    run run_lib 'configure_zshrc'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"somente leitura"* ]]
+    [ "$(ls -A "$FAKE_HOME")" = ".zshrc" ]
+}
+
+# --- Confirmação antes de alterar o que já existe --------------------------------
+
+# Máquina "já configurada": roda a instalação completa uma vez, sem rede real
+ja_configurada() {
+    FAKE_SHELL=/bin/zsh
+    run_lib "$FAKES"'; main' >/dev/null
+}
+
+# Substitui o que precisa de rede e registra se algo chegou a ser executado
+FAKES='install_packages() { echo pacotes >>"$LOG/acoes"; }
+    for_each_plugin() { :; }'
+
+responde() {
+    printf '%s' "$1" | run_lib "$FAKES; is_interactive() { true; }; main"
+}
+
+@test "máquina nova instala sem perguntar" {
+    run run_lib "$FAKES; main"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"[s/N]"* ]]
+    [ -f "$FAKE_HOME/.zshrc" ]
+}
+
+@test "segunda execução sem mudanças não faz nada nem pergunta" {
+    ja_configurada
+    rm "$LOG/acoes"
+    run run_lib "$FAKES; main"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Nada a alterar"* ]]
+    [ ! -e "$LOG/acoes" ]
+}
+
+@test ".zshrc existente: pergunta, lista o que muda e com 'n' não toca em nada" {
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    run responde 'n
+'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"substituir o seu"* ]]
+    [[ "$output" == *"[s/N]"* ]]
+    [[ "$output" == *"Nada foi alterado"* ]]
+    [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+    [ "$(ls -A "$FAKE_HOME")" = ".zshrc" ]
+    [ ! -e "$LOG/acoes" ]
+    [ ! -e "$LOG/chsh" ]
+}
+
+@test "Enter vazio, fim de entrada e resposta estranha valem como não" {
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    for resposta in '
+' '' 'talvez
+' 'yes
+'; do
+        run responde "$resposta"
+        [ "$status" -eq 0 ]
+        [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+    done
+}
+
+@test "com 's' a alteração é feita" {
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    run responde 's
+'
+    [ "$status" -eq 0 ]
+    grep -qxF '# >>> zsh-setup >>>' "$FAKE_HOME/.zshrc"
+}
+
+@test "bloco editado à mão é detectado e só muda com autorização" {
+    ja_configurada
+    sed -i 's/^ZSH_THEME=.*/ZSH_THEME="meu-tema"/' "$FAKE_HOME/.zshrc"
+    run responde 'n
+'
+    [[ "$output" == *"está diferente"* ]]
+    grep -qx 'ZSH_THEME="meu-tema"' "$FAKE_HOME/.zshrc"
+}
+
+@test "sem terminal não altera nada e explica o --sim" {
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    run run_lib "$FAKES; main </dev/null"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--sim"* ]]
+    [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+}
+
+@test "--sim autoriza sem perguntar" {
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    run run_lib "$FAKES; main --sim </dev/null"
+    [ "$status" -eq 0 ]
+    grep -qxF '# >>> zsh-setup >>>' "$FAKE_HOME/.zshrc"
+}
+
+@test "argumento desconhecido é recusado sem alterar nada" {
+    run run_lib "$FAKES; main --force"
+    [ "$status" -ne 0 ]
+    [ ! -e "$FAKE_HOME/.zshrc" ]
+}
+
+@test "plugin em outra versão aparece na lista de mudanças" {
+    ja_configurada
+    ref="$(make_repo "$FAKE_HOME/.oh-my-zsh/custom/plugins/zsh-completions")"
+    run run_lib 'plan_changes; printf "%s" "$CHANGES"'
+    [[ "$output" == *"atualizar o plugin zsh-completions"* ]]
+    [ "$(git -C "$FAKE_HOME/.oh-my-zsh/custom/plugins/zsh-completions" rev-parse HEAD)" = "$ref" ]
+}
+
+@test "com terminal de verdade a pergunta aparece e a resposta vale" {
+    command -v script >/dev/null || skip "comando script indisponível"
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    printf '. "%s"\n%s\nmain\n' "$LIB" "$FAKES" > "$SANDBOX/tty.sh"
+    run bash -c 'printf "n\n" | "$1" -qec "env -i HOME=\"$2\" PATH=\"$3\" LOG=\"$4\" dash \"$5\"" /dev/null' \
+        _ "$(command -v script)" "$FAKE_HOME" "$STUBS:$TOOLS" "$LOG" "$SANDBOX/tty.sh"
+    [[ "$output" == *"[s/N]"* ]]
+    [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+}
+
+@test "sem chsh no sistema, o shell padrão não fica pendente para sempre" {
+    ja_configurada
+    rm "$STUBS/chsh"
+    FAKE_SHELL=/bin/ash run run_lib "$FAKES; main </dev/null"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Nada a alterar"* ]]
+}

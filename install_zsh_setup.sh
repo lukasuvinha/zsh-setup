@@ -1,14 +1,18 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # ==============================================================================
 # Script de Instalação e Configuração do ZSH + Oh My Zsh
 # ==============================================================================
-# Compatível com: Bash e Zsh (pode ser executado com `bash`, `zsh` ou `./`)
+# Escrito em sh (POSIX) para rodar também onde não há bash, como no Alpine.
+# Funciona com `sh`, `bash`, `zsh` ou `./`.
+# Se já houver configuração, mostra o que mudaria e pergunta antes de alterar.
+# Use --sim para autorizar sem pergunta.
 # O que este script faz:
 #   1. Instala dependências básicas (zsh, git, curl)
 #   2. Instala o Oh My Zsh (modo não-interativo)
 #   3. Instala plugins/extensões customizadas no Oh My Zsh
-#   4. Configura o ~/.zshrc com tema, plugins, PATH, NVM e seus aliases
-#   5. Define o Zsh como shell padrão (opcional)
+#   4. Escreve no ~/.zshrc um bloco gerenciado (tema, plugins, PATH, NVM)
+#   5. Copia aliases.local.zsh para ~/.zshrc.local (se existir ao lado do script)
+#   6. Define o Zsh como shell padrão (opcional)
 # ==============================================================================
 
 set -eu
@@ -17,6 +21,9 @@ set -eu
 if [ -n "${ZSH_VERSION:-}" ]; then
     emulate -L sh
 fi
+
+# Guardado aqui porque, dentro de funções, alguns shells mudam o valor de $0
+SCRIPT_PATH="$0"
 
 # ==============================================================================
 # SEÇÃO 0: CONFIGURAÇÕES EDITÁVEIS (EDITE AQUI MANUALMENTE)
@@ -29,11 +36,24 @@ ZSH_THEME_NAME="bira"
 OHMYZSH_DIR="${HOME}/.oh-my-zsh"
 ZSH_CUSTOM_DIR="${OHMYZSH_DIR}/custom"
 
-# Fazer backup do ~/.zshrc atual antes de sobrescrever? ("true" ou "false")
+# Fazer backup do ~/.zshrc atual antes de alterar? ("true" ou "false")
 BACKUP_ZSHRC="true"
 
 # Definir o Zsh como shell padrão do usuário via chsh? ("true" ou "false")
 SET_DEFAULT_SHELL="true"
+
+# Versões fixadas (commit completo) do código de terceiros que este script baixa.
+# Por quê: o que roda na sua máquina é o que foi revisado, e não o que estiver na
+# branch principal no dia. Para atualizar, pegue o SHA novo com:
+#   git ls-remote <url-do-repositorio> HEAD
+REF_OHMYZSH_INSTALLER="ee24ce51c7b898718ec5a250ce48f5a88ed01568"
+REF_AUTOSUGGESTIONS="85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5"
+REF_COMPLETIONS="cd09686037aaaaf5fa13f820d69461f98fa7b6fe"
+REF_SYNTAX_HIGHLIGHTING="71cc62871d79f0e68bfd6ccecbc624bb1a0ebbc2"
+
+# Marcadores do trecho do ~/.zshrc que o script controla
+BLOCK_BEGIN="# >>> zsh-setup >>>"
+BLOCK_END="# <<< zsh-setup <<<"
 
 # ==============================================================================
 # FUNÇÕES AUXILIARES (LOG E UTILITÁRIOS)
@@ -53,6 +73,15 @@ log_warn() {
 
 log_err() {
     printf '[ERRO] %s\n' "$1" >&2
+}
+
+# `sudo ./script` faria a configuração para o usuário errado ou deixaria arquivos
+# do root na sua pasta. SUDO_USER só existe quando se chegou ao root pelo sudo.
+check_privileges() {
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+        log_err "Rode sem sudo, como ${SUDO_USER}. A senha é pedida só se for preciso instalar pacotes."
+        exit 1
+    fi
 }
 
 # ==============================================================================
@@ -77,8 +106,13 @@ install_packages() {
     log_info "Instalando pacotes ausentes:${MISSING_PKGS}"
 
     SUDO_CMD=""
-    if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
-        SUDO_CMD="sudo"
+    if [ "$(id -u)" -ne 0 ]; then
+        if command -v sudo >/dev/null 2>&1; then
+            SUDO_CMD="sudo"
+        elif ! command -v brew >/dev/null 2>&1; then
+            log_err "É preciso root ou sudo para instalar:${MISSING_PKGS}"
+            exit 1
+        fi
     fi
 
     if command -v apt-get >/dev/null 2>&1; then
@@ -92,8 +126,13 @@ install_packages() {
         # shellcheck disable=SC2086
         $SUDO_CMD yum install -y $MISSING_PKGS
     elif command -v pacman >/dev/null 2>&1; then
+        # Sem -y: sincronizar a lista sem atualizar o sistema (atualização parcial)
+        # não é suportado pelo Arch e pode quebrar programas já instalados.
         # shellcheck disable=SC2086
-        $SUDO_CMD pacman -Sy --noconfirm $MISSING_PKGS
+        if ! $SUDO_CMD pacman -S --needed --noconfirm $MISSING_PKGS; then
+            log_err "O pacman falhou. Atualize o sistema (sudo pacman -Syu) e rode o script de novo."
+            exit 1
+        fi
     elif command -v zypper >/dev/null 2>&1; then
         # shellcheck disable=SC2086
         $SUDO_CMD zypper install -y $MISSING_PKGS
@@ -118,79 +157,129 @@ install_packages() {
 # rodar chsh dentro do instalador (CHSH=no).
 
 install_oh_my_zsh() {
-    if [ -d "$OHMYZSH_DIR" ]; then
+    # Testa o arquivo principal, não só a pasta: pasta pela metade não é instalação
+    if [ -f "${OHMYZSH_DIR}/oh-my-zsh.sh" ]; then
         log_ok "Oh My Zsh já está instalado em ${OHMYZSH_DIR}."
         return 0
     fi
 
+    # O instalador oficial recusa pasta existente. Não apagamos nada por conta própria.
+    if [ -e "$OHMYZSH_DIR" ]; then
+        log_err "A instalação em ${OHMYZSH_DIR} está incompleta (falta oh-my-zsh.sh)."
+        log_err "Renomeie a pasta e rode de novo: mv '${OHMYZSH_DIR}' '${OHMYZSH_DIR}.incompleta'"
+        exit 1
+    fi
+
     log_info "Instalando Oh My Zsh em ${OHMYZSH_DIR}..."
-    ZSH="$OHMYZSH_DIR" RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c \
-        "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
+    INSTALLER_URL="https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/${REF_OHMYZSH_INSTALLER}/tools/install.sh"
+
+    # O download fica em variável porque em `sh -c "$(curl ...)"` o erro do curl
+    # se perde: o sh recebe texto vazio e termina com sucesso.
+    if ! INSTALLER="$(curl -fsSL "$INSTALLER_URL")" || [ -z "$INSTALLER" ]; then
+        log_err "Falha ao baixar o instalador do Oh My Zsh. Verifique a rede e rode de novo."
+        exit 1
+    fi
+
+    # Sem .zshrc, o instalador gravaria o modelo dele, que a Seção 4 substituiria
+    # com um aviso enganoso. Um arquivo vazio evita isso (KEEP_ZSHRC o mantém).
+    [ -e "${HOME}/.zshrc" ] || : >"${HOME}/.zshrc"
+
+    ZSH="$OHMYZSH_DIR" RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c "$INSTALLER"
+
+    if [ ! -f "${OHMYZSH_DIR}/oh-my-zsh.sh" ]; then
+        log_err "O instalador terminou, mas ${OHMYZSH_DIR}/oh-my-zsh.sh não existe."
+        exit 1
+    fi
     log_ok "Oh My Zsh instalado."
 }
 
 # ==============================================================================
 # SEÇÃO 3: INSTALAÇÃO DE EXTENSÕES / PLUGINS CUSTOMIZADOS
 # ==============================================================================
-# Para adicionar um novo plugin externo, basta adicionar uma nova chamada:
-#   install_custom_plugin "nome-do-plugin" "https://url-do-repositorio.git"
+# Para adicionar um novo plugin externo, inclua uma linha em for_each_plugin:
+#   "$1" "nome-do-plugin" "https://url-do-repositorio.git" "sha-do-commit"
 # E depois incluí-lo na lista `plugins=(...)` na Seção 4.
 
 install_custom_plugin() {
     PLUGIN_NAME="$1"
     PLUGIN_REPO="$2"
+    PLUGIN_REF="$3"
     PLUGIN_DEST="${ZSH_CUSTOM_DIR}/plugins/${PLUGIN_NAME}"
 
-    if [ -d "$PLUGIN_DEST" ]; then
-        log_info "Atualizando plugin ${PLUGIN_NAME}..."
-        git -C "$PLUGIN_DEST" pull --ff-only >/dev/null 2>&1 || \
-            log_warn "Não foi possível atualizar ${PLUGIN_NAME} (mantendo versão atual)."
-    else
-        log_info "Clonando plugin ${PLUGIN_NAME}..."
-        git clone --depth=1 "$PLUGIN_REPO" "$PLUGIN_DEST"
+    if [ ! -d "${PLUGIN_DEST}/.git" ]; then
+        # Sem .git próprio, o git "subiria" até o repositório do Oh My Zsh
+        if [ -e "$PLUGIN_DEST" ] && [ -n "$(ls -A "$PLUGIN_DEST")" ]; then
+            log_warn "${PLUGIN_DEST} não é um repositório git; não vou mexer nela."
+            return 0
+        fi
+        git init -q "$PLUGIN_DEST"
     fi
+
+    # Vazio quando o repositório acabou de ser criado ou um download foi interrompido
+    CURRENT_REF="$(git -C "$PLUGIN_DEST" rev-parse --verify -q HEAD || true)"
+    if [ "$CURRENT_REF" = "$PLUGIN_REF" ]; then
+        log_ok "Plugin ${PLUGIN_NAME} já está na versão fixada."
+        return 0
+    fi
+
+    log_info "Baixando plugin ${PLUGIN_NAME}..."
+    if git -C "$PLUGIN_DEST" fetch -q --depth=1 "$PLUGIN_REPO" "$PLUGIN_REF" &&
+        git -C "$PLUGIN_DEST" -c advice.detachedHead=false checkout -q "$PLUGIN_REF"; then
+        log_ok "Plugin ${PLUGIN_NAME} instalado."
+    elif [ -n "$CURRENT_REF" ]; then
+        log_warn "Não foi possível atualizar ${PLUGIN_NAME} (mantendo versão atual)."
+    else
+        log_err "Não foi possível baixar o plugin ${PLUGIN_NAME}."
+        exit 1
+    fi
+}
+
+# Lista única de plugins: chama a função recebida uma vez para cada um, com
+# nome, repositório e versão. A checagem e a instalação usam esta mesma lista.
+for_each_plugin() {
+    # Sugestões automáticas baseadas no histórico
+    "$1" "zsh-autosuggestions" "https://github.com/zsh-users/zsh-autosuggestions.git" "$REF_AUTOSUGGESTIONS"
+
+    # Autocompletar adicional para dezenas de ferramentas
+    "$1" "zsh-completions" "https://github.com/zsh-users/zsh-completions.git" "$REF_COMPLETIONS"
+
+    # Realce de sintaxe em tempo real no terminal
+    "$1" "zsh-syntax-highlighting" "https://github.com/zsh-users/zsh-syntax-highlighting.git" "$REF_SYNTAX_HIGHLIGHTING"
 }
 
 install_all_custom_plugins() {
     mkdir -p "${ZSH_CUSTOM_DIR}/plugins"
-
-    # Sugestões automáticas baseadas no histórico
-    install_custom_plugin "zsh-autosuggestions" "https://github.com/zsh-users/zsh-autosuggestions.git"
-
-    # Autocompletar adicional para dezenas de ferramentas
-    install_custom_plugin "zsh-completions" "https://github.com/zsh-users/zsh-completions.git"
-
-    # Realce de sintaxe em tempo real no terminal
-    install_custom_plugin "zsh-syntax-highlighting" "https://github.com/zsh-users/zsh-syntax-highlighting.git"
-
-    log_ok "Plugins customizados instalados/atualizados."
+    for_each_plugin install_custom_plugin
 }
 
 # ==============================================================================
-# SEÇÃO 4: CONFIGURAÇÃO DO ~/.zshrc (TEMA, PLUGINS, PATH, NVM E ALIASES)
+# SEÇÃO 4: CONFIGURAÇÃO DO ~/.zshrc (TEMA, PLUGINS, PATH E NVM)
 # ==============================================================================
-# Edite o bloco abaixo para adicionar ou remover plugins padrão, variáveis de
-# ambiente ou aliases pessoais.
+# O script só reescreve o que está entre os marcadores. Tudo que estiver fora
+# deles (seu ou de outros instaladores) é preservado.
+# Aliases pessoais vão em ~/.zshrc.local, não aqui.
 
-configure_zshrc() {
-    ZSHRC_FILE="${HOME}/.zshrc"
+# Troca o começo "/home/voce" por $HOME, para o .zshrc servir a qualquer usuário
+portable_path() {
+    # As aspas simples são de propósito: queremos o texto "$HOME", sem expandir
+    # shellcheck disable=SC2016
+    case "$1" in
+        "$HOME"/*) printf '$HOME/%s' "${1#"$HOME"/}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
 
-    if [ -f "$ZSHRC_FILE" ] && [ "$BACKUP_ZSHRC" = "true" ]; then
-        BACKUP_FILE="${ZSHRC_FILE}.backup.$(date +%Y%m%d_%H%M%S)"
-        cp "$ZSHRC_FILE" "$BACKUP_FILE"
-        log_info "Backup do .zshrc antigo salvo em: ${BACKUP_FILE}"
-    fi
+render_zshrc_block() {
+    ZSH_PATH="$(portable_path "$OHMYZSH_DIR")"
+    ZSH_CUSTOM_PATH="$(portable_path "$ZSH_CUSTOM_DIR")"
 
-    log_info "Gerando novo ${ZSHRC_FILE}..."
+    printf '%s\n' "$BLOCK_BEGIN"
+    cat <<EOF
+# Gerado por install_zsh_setup.sh. Não edite aqui dentro: será sobrescrito.
 
-    cat > "$ZSHRC_FILE" <<EOF
-# ==============================================================================
-# Configuração do ZSH + Oh My Zsh
-# Gerado por: install_zsh_setup.sh
-# ==============================================================================
-
-# Caminho da instalação do Oh My Zsh
-export ZSH="${OHMYZSH_DIR}"
+# Caminho da instalação do Oh My Zsh e dos plugins customizados
+export ZSH="${ZSH_PATH}"
+export ZSH_CUSTOM="${ZSH_CUSTOM_PATH}"
 
 # ------------------------------------------------------------------------------
 # TEMA
@@ -208,9 +297,12 @@ plugins=(
     colored-man-pages
     command-not-found
     zsh-autosuggestions
-    zsh-completions
     zsh-syntax-highlighting
 )
+
+# zsh-completions não vai em plugins=(): precisa estar no fpath (lista de pastas
+# de autocompletar) antes do compinit, que o Oh My Zsh roda ao ser carregado.
+fpath+=("\$ZSH_CUSTOM/plugins/zsh-completions/src")
 
 # Carrega o Oh My Zsh
 source "\$ZSH/oh-my-zsh.sh"
@@ -225,24 +317,169 @@ export NVM_DIR="\$HOME/.nvm"
 [ -s "\$NVM_DIR/nvm.sh" ] && \\. "\$NVM_DIR/nvm.sh"
 [ -s "\$NVM_DIR/bash_completion" ] && \\. "\$NVM_DIR/bash_completion"
 
-# ------------------------------------------------------------------------------
-# ALIASES PESSOAIS
-# ------------------------------------------------------------------------------
-# Adicione, remova ou edite seus aliases abaixo:
-
-alias zshconfig="mate ~/.zshrc"
-alias ohmyzsh="mate ~/.oh-my-zsh"
-alias prowlarr-custom-indexer="cd /mnt/hd2tb/media-server/prowlarr/config/Definitions/Custom"
-alias screensaver="cmatrix && exit"
-alias astrotest="npm install; npm run dev; npm test; npm run build; npm run preview"
+# Aliases e ajustes pessoais (arquivo que o script nunca sobrescreve)
+if [ -f "\$HOME/.zshrc.local" ]; then
+    . "\$HOME/.zshrc.local"
+fi
 EOF
+    printf '%s\n' "$BLOCK_END"
+}
+
+# Descobre onde gravar e se já existe um bloco. Para com erro, sem alterar nada,
+# se o arquivo não puder ser editado com segurança.
+inspect_zshrc() {
+    ZSHRC_FILE="${HOME}/.zshrc"
+
+    # Se o .zshrc for um link (dotfiles), escreve no arquivo apontado e mantém o link
+    TARGET_FILE="$ZSHRC_FILE"
+    if [ -L "$ZSHRC_FILE" ]; then
+        if ! TARGET_FILE="$(readlink -f "$ZSHRC_FILE")"; then
+            log_err "${ZSHRC_FILE} é um link quebrado. Corrija ou remova o link e rode de novo."
+            exit 1
+        fi
+    fi
+
+    # Somente leitura é um pedido de "não mexa"
+    if [ -e "$TARGET_FILE" ] && [ ! -w "$TARGET_FILE" ]; then
+        log_err "${ZSHRC_FILE} está somente leitura. Nada foi alterado."
+        exit 1
+    fi
+
+    BEGIN_LINE=""
+    END_LINE=""
+    if [ -f "$TARGET_FILE" ]; then
+        BEGIN_LINE="$(grep -nxF "$BLOCK_BEGIN" "$TARGET_FILE" | cut -d: -f1)"
+        END_LINE="$(grep -nxF "$BLOCK_END" "$TARGET_FILE" | cut -d: -f1)"
+    fi
+
+    # Só aceita: nenhum marcador, ou exatamente um par na ordem certa. Qualquer
+    # outra coisa poderia fazer o script apagar linhas suas, então ele para.
+    # Linhas que citam o marcador, mesmo alterado (CRLF, espaço sobrando)
+    MENTIONS=0
+    if [ -f "$TARGET_FILE" ]; then
+        MENTIONS="$(grep -cF -e "$BLOCK_BEGIN" -e "$BLOCK_END" "$TARGET_FILE" || true)"
+    fi
+
+    HAS_BLOCK="false"
+    if [ "$MENTIONS" -gt 0 ]; then
+        case "${BEGIN_LINE}:${END_LINE}" in
+            *[!0-9:]* | :* | *:) MARKERS_OK="false" ;;
+            *) if [ "$BEGIN_LINE" -lt "$END_LINE" ]; then MARKERS_OK="true"; else MARKERS_OK="false"; fi ;;
+        esac
+        if [ "$MENTIONS" -ne 2 ]; then MARKERS_OK="false"; fi
+        if [ "$MARKERS_OK" != "true" ]; then
+            log_err "Marcadores do zsh-setup quebrados em ${ZSHRC_FILE}. Nada foi alterado."
+            log_err "Deixe um único par '${BLOCK_BEGIN}' / '${BLOCK_END}' ou remova os dois."
+            exit 1
+        fi
+        HAS_BLOCK="true"
+    fi
+}
+
+# Monta no arquivo $1 o conteúdo que o .zshrc deveria ter (não altera o .zshrc)
+build_zshrc() {
+    BLOCK_TMP="$(mktemp)"
+    render_zshrc_block >"$BLOCK_TMP"
+    if [ "$HAS_BLOCK" = "true" ]; then
+        awk -v begin="$BLOCK_BEGIN" -v end="$BLOCK_END" -v block="$BLOCK_TMP" '
+            $0 == begin { while ((getline line < block) > 0) print line; skip = 1; next }
+            $0 == end   { skip = 0; next }
+            !skip
+        ' "$TARGET_FILE" >"$1"
+    else
+        {
+            cat "$BLOCK_TMP"
+            printf '\n# Suas configurações vão abaixo desta linha: o script não mexe nelas.\n'
+        } >"$1"
+    fi
+    rm -f "$BLOCK_TMP"
+}
+
+configure_zshrc() {
+    inspect_zshrc
+
+    # Temporário na mesma pasta do destino: assim o `mv` final é atômico e uma
+    # interrupção nunca deixa o .zshrc pela metade
+    NEW_TMP="$(mktemp "${TARGET_FILE}.XXXXXX")"
+    # Remove o temporário mesmo se algo falhar no meio
+    trap 'rm -f "$NEW_TMP"' EXIT
+
+    if [ -f "$TARGET_FILE" ]; then
+        cp -p "$TARGET_FILE" "$NEW_TMP" # herda as permissões do original
+    else
+        chmod 644 "$NEW_TMP"
+    fi
+    build_zshrc "$NEW_TMP"
+
+    if [ -f "$TARGET_FILE" ] && cmp -s "$NEW_TMP" "$TARGET_FILE"; then
+        rm -f "$NEW_TMP"
+        log_ok "${ZSHRC_FILE} já está atualizado."
+        return 0
+    fi
+
+    # Arquivo vazio não tem o que salvar
+    if [ -s "$TARGET_FILE" ] && [ "$BACKUP_ZSHRC" = "true" ]; then
+        # O PID ($$) evita que duas execuções no mesmo segundo se sobrescrevam
+        BACKUP_FILE="${ZSHRC_FILE}.backup.$(date +%Y%m%d_%H%M%S)_$$"
+        cp -p "$TARGET_FILE" "$BACKUP_FILE"
+        log_info "Backup do .zshrc antigo salvo em: ${BACKUP_FILE}"
+        if [ "$HAS_BLOCK" = "false" ]; then
+            log_warn "Seu .zshrc anterior foi substituído. Copie do backup o que quiser manter."
+        fi
+    fi
+
+    mv "$NEW_TMP" "$TARGET_FILE"
 
     log_ok "${ZSHRC_FILE} configurado com sucesso."
 }
 
 # ==============================================================================
-# SEÇÃO 5: DEFINIR ZSH COMO SHELL PADRÃO
+# SEÇÃO 5: ALIASES PESSOAIS
 # ==============================================================================
+
+# Há um aliases.local.zsh que pode ser copiado? Define ALIASES_SRC e ALIASES_DEST.
+find_local_aliases() {
+    # Só quando o script foi executado a partir do próprio arquivo. Via
+    # `sh -c "$(curl ...)"`, a "pasta do script" seria a pasta atual, e um arquivo
+    # plantado nela (em Downloads, por exemplo) viraria comando no seu shell.
+    case "$SCRIPT_PATH" in
+        install_zsh_setup.sh | */install_zsh_setup.sh) ;;
+        *) return 1 ;;
+    esac
+    [ -f "$SCRIPT_PATH" ] || return 1
+
+    ALIASES_SRC="$(dirname "$SCRIPT_PATH")/aliases.local.zsh"
+    ALIASES_DEST="${HOME}/.zshrc.local"
+    [ -f "$ALIASES_SRC" ]
+}
+
+install_local_aliases() {
+    find_local_aliases || return 0
+
+    if [ -e "$ALIASES_DEST" ]; then
+        log_info "${ALIASES_DEST} já existe; mantido como está."
+        return 0
+    fi
+
+    # umask 077: só o seu usuário lê (aliases costumam revelar caminhos e hosts)
+    (umask 077 && cp "$ALIASES_SRC" "$ALIASES_DEST")
+    log_ok "Aliases pessoais copiados para ${ALIASES_DEST}."
+}
+
+# ==============================================================================
+# SEÇÃO 6: DEFINIR ZSH COMO SHELL PADRÃO
+# ==============================================================================
+
+# O shell registrado no sistema vale mais que $SHELL, que só muda no próximo login
+current_shell() {
+    if command -v getent >/dev/null 2>&1; then
+        getent passwd "$(id -un)" | cut -d: -f7
+    elif command -v dscl >/dev/null 2>&1; then # macOS
+        dscl . -read "/Users/$(id -un)" UserShell | awk '{print $2}'
+    else
+        printf '%s\n' "${SHELL:-}"
+    fi
+}
 
 set_default_shell() {
     if [ "$SET_DEFAULT_SHELL" != "true" ]; then
@@ -251,15 +488,15 @@ set_default_shell() {
     fi
 
     ZSH_BIN="$(command -v zsh)"
-    CURRENT_SHELL="${SHELL:-}"
-    if command -v getent >/dev/null 2>&1; then
-        CURRENT_SHELL="$(getent passwd "$(id -un)" | cut -d: -f7)"
-    fi
+    CURRENT_SHELL="$(current_shell)"
 
-    if [ "$CURRENT_SHELL" = "$ZSH_BIN" ]; then
-        log_ok "Zsh já é o seu shell padrão (${ZSH_BIN})."
-        return 0
-    fi
+    # Compara só o nome: /bin/zsh e /usr/bin/zsh já são zsh
+    case "$CURRENT_SHELL" in
+        zsh | */zsh)
+            log_ok "Zsh já é o seu shell padrão (${CURRENT_SHELL})."
+            return 0
+            ;;
+    esac
 
     if command -v chsh >/dev/null 2>&1; then
         log_info "Alterando shell padrão para ${ZSH_BIN} (pode solicitar sua senha)..."
@@ -274,15 +511,139 @@ set_default_shell() {
 }
 
 # ==============================================================================
+# SEÇÃO 7: VERIFICAR O QUE MUDARIA E PEDIR AUTORIZAÇÃO
+# ==============================================================================
+# Roda antes de qualquer alteração. Nada aqui modifica o sistema.
+
+add_change() {
+    CHANGES="${CHANGES}  - $1
+"
+}
+
+check_plugin() {
+    CHECK_DEST="${ZSH_CUSTOM_DIR}/plugins/$1"
+    if [ -d "${CHECK_DEST}/.git" ]; then
+        if [ "$(git -C "$CHECK_DEST" rev-parse --verify -q HEAD 2>/dev/null || true)" != "$3" ]; then
+            add_change "atualizar o plugin $1 para a versão fixada"
+        fi
+    elif [ ! -e "$CHECK_DEST" ] || [ -z "$(ls -A "$CHECK_DEST")" ]; then
+        add_change "instalar o plugin $1"
+    fi
+}
+
+plan_changes() {
+    CHANGES=""
+
+    PLAN_PKGS=""
+    for pkg in zsh git curl; do
+        command -v "$pkg" >/dev/null 2>&1 || PLAN_PKGS="${PLAN_PKGS} ${pkg}"
+    done
+    [ -z "$PLAN_PKGS" ] || add_change "instalar os pacotes:${PLAN_PKGS}"
+
+    [ -f "${OHMYZSH_DIR}/oh-my-zsh.sh" ] || add_change "instalar o Oh My Zsh em ${OHMYZSH_DIR}"
+
+    for_each_plugin check_plugin
+
+    inspect_zshrc
+    PLAN_TMP="$(mktemp)"
+    build_zshrc "$PLAN_TMP"
+    if [ ! -s "$TARGET_FILE" ]; then
+        add_change "criar o ${ZSHRC_FILE}"
+    elif ! cmp -s "$PLAN_TMP" "$TARGET_FILE"; then
+        if [ "$HAS_BLOCK" = "true" ]; then
+            add_change "reescrever o bloco do zsh-setup no ${ZSHRC_FILE}, que está diferente do que seria gerado (edição manual ou outra versão do script)"
+        else
+            add_change "substituir o seu ${ZSHRC_FILE} (não foi gerado por este script)"
+        fi
+    fi
+    rm -f "$PLAN_TMP"
+
+    if find_local_aliases && [ ! -e "$ALIASES_DEST" ]; then
+        add_change "criar o ${ALIASES_DEST} com os seus aliases"
+    fi
+
+    # Sem chsh não há como mudar, então não é uma alteração pendente
+    if [ "$SET_DEFAULT_SHELL" = "true" ] && command -v chsh >/dev/null 2>&1; then
+        case "$(current_shell)" in
+            zsh | */zsh) ;;
+            *) add_change "mudar o seu shell padrão para o zsh" ;;
+        esac
+    fi
+}
+
+# Há algo seu que poderia ser quebrado? Máquina limpa não tem nenhum dos dois.
+has_existing_setup() {
+    [ -s "${HOME}/.zshrc" ] || [ -e "$OHMYZSH_DIR" ]
+}
+
+is_interactive() {
+    [ -t 0 ]
+}
+
+confirm_changes() {
+    if ! has_existing_setup || [ "$ASSUME_YES" = "true" ]; then
+        return 0
+    fi
+
+    log_warn "Já existe uma configuração de Zsh nesta conta. Seriam feitas estas alterações:"
+    printf '%s' "$CHANGES"
+
+    if ! is_interactive; then
+        log_err "Sem terminal para perguntar. Nada foi alterado. Para autorizar, use --sim."
+        exit 1
+    fi
+
+    printf 'Posso fazer essas alterações? [s/N] '
+    ANSWER=""
+    read -r ANSWER || ANSWER=""
+    # Só um "sim" explícito autoriza; Enter ou qualquer outra coisa cancela
+    case "$ANSWER" in
+        s | S | sim | Sim | SIM) ;;
+        *)
+            printf '\n'
+            log_info "Nada foi alterado."
+            exit 0
+            ;;
+    esac
+}
+
+parse_args() {
+    ASSUME_YES="false"
+    for arg in "$@"; do
+        case "$arg" in
+            --sim) ASSUME_YES="true" ;;
+            *)
+                log_err "Argumento desconhecido: ${arg} (o único aceito é --sim)"
+                exit 1
+                ;;
+        esac
+    done
+}
+
+# ==============================================================================
 # EXECUÇÃO PRINCIPAL
 # ==============================================================================
 
 main() {
+    parse_args "$@"
+    check_privileges
+    # Pastas do Oh My Zsh graváveis pelo grupo fazem o Zsh recusar os completions
+    # ("Insecure completion-dependent directories"). O instalador oficial faz o mesmo.
+    umask g-w,o-w
     log_info "Iniciando configuração do ZSH..."
+
+    plan_changes
+    if [ -z "$CHANGES" ]; then
+        log_ok "Nada a alterar: tudo já está instalado e configurado."
+        return 0
+    fi
+    confirm_changes
+
     install_packages
     install_oh_my_zsh
     install_all_custom_plugins
     configure_zshrc
+    install_local_aliases
     set_default_shell
     printf '\n'
     log_ok "Tudo pronto! Reinicie o terminal ou execute: exec zsh"
