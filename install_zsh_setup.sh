@@ -82,6 +82,11 @@ BACKUP_ZSHRC="true"
 # Definir o Zsh como shell padrão do usuário via chsh? ("true" ou "false")
 SET_DEFAULT_SHELL="true"
 
+# Marcador que os sistemas atômicos (Silverblue, Kinoite, Bazzite) criam ao iniciar.
+# O ambiente pode trocar o caminho: é assim que os testes simulam esse tipo de sistema.
+# Só é lido com `[ -e ]`, entre aspas; nunca vira comando.
+OSTREE_MARKER="${OSTREE_MARKER:-/run/ostree-booted}"
+
 # Versões fixadas (commit completo) do código de terceiros que este script baixa.
 # Por quê: o que roda na sua máquina é o que foi revisado, e não o que estiver na
 # branch principal no dia. Para atualizar, pegue o SHA novo com:
@@ -305,6 +310,22 @@ resolve_sudo() {
     fi
 }
 
+# Sistema atômico (Silverblue, Kinoite, Bazzite): o sistema é somente leitura e pacote
+# novo entra por `rpm-ostree install` seguido de reinício. O dnf não serve ali, então o
+# script para (de preferência ANTES da pergunta, veja main) e explica o caminho certo.
+# $1 = pacotes que faltam. Se nada falta, o script só mexe no HOME e segue normal.
+check_atomic_system() {
+    if [ -z "$OSTREE_MARKER" ] || [ ! -e "$OSTREE_MARKER" ] || [ -z "${1:-}" ]; then
+        return 0
+    fi
+    log_err "Este é um sistema atômico (Silverblue, Kinoite, Bazzite ou parecido): o dnf não instala pacotes aqui."
+    log_err "Faltam:${1}"
+    log_err "Instale com:  rpm-ostree install${1}"
+    log_err "Depois reinicie o computador (systemctl reboot) e rode este script de novo."
+    log_err "Nada foi alterado."
+    exit 1
+}
+
 install_packages() {
     find_missing
 
@@ -312,6 +333,9 @@ install_packages() {
         log_ok "Dependências (${REQUIRED_COMMANDS}) já estão instaladas."
         return 0
     fi
+
+    # Segunda barreira: mesmo se alguém chamar esta função direto, o dnf nunca roda
+    check_atomic_system "$MISSING_PKGS"
 
     log_info "Instalando pacotes ausentes:${MISSING_PKGS}"
 
@@ -921,6 +945,7 @@ main() {
     fi
     # Sem como instalar o que falta, melhor saber antes de a pessoa responder "sim"
     if [ -n "$PLAN_PKGS" ]; then
+        check_atomic_system "$PLAN_PKGS"
         resolve_sudo "$PLAN_PKGS"
     fi
     confirm_changes

@@ -1040,3 +1040,96 @@ STUB
     [[ "$output" == *"ferramentas básicas"*"mktemp"* ]]
     [ "$(ls -A "$FAKE_HOME" | wc -l)" -eq 0 ]
 }
+
+# --- Sistemas atômicos (Silverblue, Kinoite, Bazzite) ------------------------------------
+# Neles o sistema é somente leitura: pacote novo entra por `rpm-ostree install` + reinício,
+# e o dnf não serve. O script deve parar ANTES da pergunta, explicando, e nunca chamar o dnf.
+# O arquivo marcador (/run/ostree-booted) é trocado pela variável OSTREE_MARKER.
+
+# Máquina atômica com configuração existente, sem o zsh, e um dnf que registra se for chamado
+atomico_sem_zsh() {
+    rm "$TOOLS/zsh"
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    : > "$SANDBOX/ostree-booted"
+    stub dnf <<'STUB'
+echo "$*" >> "$LOG/dnf"
+STUB
+    sudo_falso
+    id_nao_root
+}
+
+@test "[AT] atômico sem o zsh: para ANTES da pergunta e explica o rpm-ostree" {
+    atomico_sem_zsh
+    run run_lib "OSTREE_MARKER='$SANDBOX/ostree-booted'; for_each_plugin() { :; }; is_interactive() { true; }; main" <<< 's'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rpm-ostree install zsh"* ]]
+    [[ "$output" == *"reinicie"* ]]
+    [[ "$output" != *"[s/N]"* ]]
+    [ ! -e "$LOG/dnf" ]
+    [ ! -e "$LOG/sudo" ]
+    [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+}
+
+@test "[AT] atômico: o mesmo vale com --sim e sem terminal" {
+    atomico_sem_zsh
+    run run_lib "OSTREE_MARKER='$SANDBOX/ostree-booted'; for_each_plugin() { :; }; main --sim </dev/null"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rpm-ostree install zsh"* ]]
+    [ ! -e "$LOG/dnf" ]
+}
+
+@test "[AT] atômico: a mensagem lista todos os pacotes que faltam" {
+    atomico_sem_zsh
+    rm "$TOOLS/cmp"
+    run run_lib "OSTREE_MARKER='$SANDBOX/ostree-booted'; for_each_plugin() { :; }; main --sim </dev/null"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rpm-ostree install zsh diffutils"* ]]
+}
+
+@test "[AT] atômico: install_packages nunca chama o dnf, mesmo chamado direto" {
+    atomico_sem_zsh
+    run run_lib "OSTREE_MARKER='$SANDBOX/ostree-booted'; install_packages"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rpm-ostree install zsh"* ]]
+    [ ! -e "$LOG/dnf" ]
+}
+
+@test "[AT] atômico sem nada faltando segue normal (só mexe no HOME)" {
+    : > "$SANDBOX/ostree-booted"
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    stub dnf <<'STUB'
+echo "$*" >> "$LOG/dnf"
+STUB
+    run run_lib "OSTREE_MARKER='$SANDBOX/ostree-booted'; for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"rpm-ostree"* ]]
+    [ ! -e "$LOG/dnf" ]
+    grep -qF '# >>> zsh-setup >>>' "$FAKE_HOME/.zshrc"
+}
+
+@test "[AT] sem o marcador e com o zsh faltando, o dnf é usado normalmente" {
+    atomico_sem_zsh
+    run run_lib "OSTREE_MARKER='$SANDBOX/nao-existe'; for_each_plugin() { :; }; main --sim </dev/null"
+    grep -q 'install -y zsh' "$LOG/dnf"
+    [[ "$output" != *"rpm-ostree"* ]]
+}
+
+@test "[AT] OSTREE_MARKER vazio não conta como sistema atômico" {
+    atomico_sem_zsh
+    run run_lib "OSTREE_MARKER=''; for_each_plugin() { :; }; main --sim </dev/null"
+    grep -q 'install -y zsh' "$LOG/dnf"
+    [[ "$output" != *"rpm-ostree"* ]]
+}
+
+@test "[AT] caminho do marcador com espaço e aspas, vindo do ambiente, é só texto (nada é executado)" {
+    atomico_sem_zsh
+    cd "$SANDBOX"    # se algo fosse executado, o arquivo "injetado" nasceria aqui
+    marcador="$SANDBOX/a b'c\$(touch injetado)"
+    : > "$marcador"
+    run in_sandbox env OSTREE_MARKER="$marcador" dash -c '. "$0"; for_each_plugin() { :; }; main --sim </dev/null' "$LIB"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rpm-ostree install zsh"* ]]
+    [ ! -e "$SANDBOX/injetado" ]
+    [ ! -e "$LOG/dnf" ]
+}
