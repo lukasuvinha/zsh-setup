@@ -37,7 +37,7 @@ if [ ! -x "$SHELLCHECK" ]; then
 fi
 
 echo "== shellcheck =="
-"$SHELLCHECK" "${ROOT_DIR}/install_zsh_setup.sh" "${TESTS_DIR}/run.sh"
+"$SHELLCHECK" "${ROOT_DIR}/install_zsh_setup.sh" "${TESTS_DIR}/run.sh" "${TESTS_DIR}/e2e-container.sh" "${TESTS_DIR}/e2e-container-inner.sh"
 echo "ok"
 
 echo "== sintaxe (dash, bash, zsh) =="

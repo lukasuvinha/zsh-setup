@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# O workflow só precisa ler o código; nenhuma permissão de escrita
+permissions:
+  contents: read
+
+# Um push novo cancela a execução anterior da mesma branch
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # shellcheck, checagem de sintaxe (dash, bash, zsh) e testes bats com comandos simulados
+  testes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Actions de terceiros fixadas pelo commit (não pela tag, que pode ser movida)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalar o zsh (usado pelos testes de integração e pela checagem de sintaxe)
+        run: sudo apt-get update && sudo apt-get install -y zsh
+      - name: shellcheck, sintaxe e bats
+        run: sh tests/run.sh
+
+  # Instalação completa em container Ubuntu limpo, como usuário comum com sudo
+  integracao:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalação de ponta a ponta no Ubuntu ${{ matrix.ubuntu }}
+        run: sh tests/e2e-container.sh "ubuntu:${{ matrix.ubuntu }}"
