@@ -1354,3 +1354,51 @@ STUB
     grep -qx 'minha linha importante' "$FAKE_HOME/.zshrc"
     grep -q "ZSH_THEME=\"bira\"" "$FAKE_HOME/.zshrc"
 }
+
+# F2: o cmp tem três resultados: 0 = iguais, 1 = diferentes, 2 ou mais = ERRO (arquivo ilegível,
+# por exemplo). O script tratava o erro como "diferente" e reescrevia o .zshrc com backup novo
+# a cada execução.
+
+@test "[F2] cmp que dá erro (status 2): erro claro, .zshrc intacto e sem backup" {
+    run_lib 'configure_zshrc'
+    cp "$FAKE_HOME/.zshrc" "$SANDBOX/zshrc-original"
+    rm "$TOOLS/cmp"
+    stub cmp <<'STUB'
+exit 2
+STUB
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cmp"*"status 2"* ]]
+    [[ "$output" == *"não foi alterado"* ]]
+    cmp -s "$FAKE_HOME/.zshrc" "$SANDBOX/zshrc-original"
+    [ "$(ls -A "$FAKE_HOME" | grep -c backup)" -eq 0 ]
+}
+
+@test "[F2] cmp que dá erro, em várias execuções seguidas: nenhum backup é criado" {
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    rm "$TOOLS/cmp"
+    stub cmp <<'STUB'
+exit 2
+STUB
+    for i in 1 2 3; do
+        run run_lib 'for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null'
+    done
+    [ "$(ls -A "$FAKE_HOME" | grep -c '^\.zshrc\.backup\.')" -eq 0 ]
+    [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+}
+
+@test "[F2] cmp que acusa diferença (status 1) continua reescrevendo o bloco" {
+    run_lib 'configure_zshrc'
+    sed -i 's/^ZSH_THEME=.*/ZSH_THEME="outro"/' "$FAKE_HOME/.zshrc"
+    run run_lib 'configure_zshrc'
+    [ "$status" -eq 0 ]
+    grep -q 'ZSH_THEME="bira"' "$FAKE_HOME/.zshrc"
+}
+
+@test "[F2] cmp que acusa igualdade (status 0) continua dizendo que está atualizado" {
+    run_lib 'configure_zshrc'
+    run run_lib 'configure_zshrc'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"já está atualizado"* ]]
+}

@@ -699,6 +699,23 @@ inspect_zshrc() {
     fi
 }
 
+# Compara dois arquivos com o cmp. Retorna 0 se são DIFERENTES e 1 se são iguais.
+# O cmp tem três resultados: 0 = iguais, 1 = diferentes e 2 ou mais = erro (arquivo
+# ilegível, por exemplo). Tratar o erro como "diferente" reescreveria o .zshrc, com
+# backup novo, a cada execução; então o erro para o script.
+files_differ() {
+    CMP_STATUS=0
+    cmp -s "$1" "$2" || CMP_STATUS=$?
+    case "$CMP_STATUS" in
+        0) return 1 ;;
+        1) return 0 ;;
+        *)
+            log_err "O cmp falhou (status ${CMP_STATUS}) ao comparar o novo conteúdo com ${2}. O ${ZSHRC_FILE} não foi alterado."
+            exit 1
+            ;;
+    esac
+}
+
 # Conta as linhas de um arquivo (0 para arquivo vazio). `grep -c ""` sai com status 1 quando
 # o resultado é zero, e isso derrubaria o script por causa do `set -e`; daí o `|| true`.
 count_lines() {
@@ -751,7 +768,7 @@ configure_zshrc() {
     fi
     build_zshrc "$NEW_TMP"
 
-    if [ -f "$TARGET_FILE" ] && cmp -s "$NEW_TMP" "$TARGET_FILE"; then
+    if [ -f "$TARGET_FILE" ] && ! files_differ "$NEW_TMP" "$TARGET_FILE"; then
         rm -f "$NEW_TMP"
         log_ok "${ZSHRC_FILE} já está atualizado."
         return 0
@@ -900,7 +917,7 @@ plan_changes() {
     else
         PLAN_TMP="$(mktemp)"
         build_zshrc "$PLAN_TMP"
-        if ! cmp -s "$PLAN_TMP" "$TARGET_FILE"; then
+        if files_differ "$PLAN_TMP" "$TARGET_FILE"; then
             add_change "reescrever o bloco do zsh-setup no ${ZSHRC_FILE}, que está diferente do que seria gerado (edição manual ou outra versão do script)"
         fi
         rm -f "$PLAN_TMP"
