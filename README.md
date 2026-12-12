@@ -24,6 +24,13 @@ O script primeiro verifica o que já está instalado e configurado, sem mudar na
 | Já está tudo instalado e configurado | Avisa e não faz nada |
 | Não há terminal para perguntar | Não altera nada |
 
+Proteções adicionais:
+
+- **Nada é apagado.** Uma pasta incompleta do Oh My Zsh vira `~/.oh-my-zsh.incompleta.<data>`, e um plugin com repositório git danificado vira `<plugin>.corrompido.<data>`. Depois disso, a instalação é refeita.
+- **Uma execução por vez.** A trava `~/.zsh-setup.lock` impede duas execuções simultâneas. Se uma execução foi interrompida à força, a trava abandonada é descartada sozinha.
+- **Configuração conferida antes de começar.** `HOME` e os valores da Seção 0 (caminhos, commits, tema) são validados antes de qualquer alteração.
+- **Rede com limite de tempo.** Uma conexão que trava não deixa o script esperando para sempre.
+
 Para autorizar sem pergunta, use `--sim`:
 
 ```bash
@@ -108,7 +115,15 @@ Para personalizar antes de rodar (em uma cópia local ou fork), edite o arquivo 
 sh tests/run.sh
 ```
 
-Roda `shellcheck`, a checagem de sintaxe e os testes com [bats-core](https://github.com/bats-core/bats-core). Exige `git`, `curl`, `zsh` e `dash`, em Linux x86_64. As ferramentas são baixadas em `tests/.deps/`, sem instalar nada no sistema. Os testes usam um `HOME` temporário e comandos falsos, sem tocar na sua configuração.
+Roda `shellcheck`, a checagem de sintaxe em `dash`, `bash` e `zsh`, e os testes com [bats-core](https://github.com/bats-core/bats-core). Exige `git`, `curl`, `zsh` e `dash`, em Linux x86_64. As ferramentas são baixadas em `tests/.deps/`, sem instalar nada no sistema. Os testes usam um `HOME` temporário e comandos falsos, sem tocar na sua configuração.
+
+Instalação de ponta a ponta num container descartável, como usuário comum com `sudo` (exige Docker):
+
+```bash
+sh tests/e2e-container.sh ubuntu:24.04
+```
+
+O GitHub Actions (`.github/workflows/ci.yml`) roda os dois em cada pull request: `shellcheck` e `bats`, e a instalação completa em Ubuntu 22.04 e 24.04.
 
 ## Como testar no Docker
 
@@ -126,16 +141,16 @@ docker run --rm -it -v "$PWD":/setup:ro alpine:latest sh -c "/setup/install_zsh_
 
 ## Ainda não testado
 
-Testado até agora: instalação completa em Alpine (como root) e testes automatizados em Ubuntu com comandos simulados.
+Testado em execução real: Ubuntu 22.04 e 24.04 (containers, usuário comum com `sudo`, `apt-get` e `chsh`) e Alpine (container, como root). Os testes automatizados rodam em Ubuntu, com comandos simulados.
 
-Falta testar em execução real:
+Falta testar:
 
-- [ ] Ubuntu e Debian (`apt-get`)
+- [ ] Debian (`apt-get`) e Linux Mint
 - [ ] Fedora (`dnf`) e CentOS/RHEL (`yum`)
 - [ ] Arch (`pacman`)
 - [ ] openSUSE (`zypper`)
 - [ ] macOS (`brew`)
-- [ ] Usuário comum instalando pacotes com `sudo`
-- [ ] Troca do shell padrão com `chsh`, com senha
-- [ ] Máquina de uso diário com `~/.zshrc` já personalizado
-- [ ] Comandos de uma linha baixando o script do GitHub
+- [ ] `sudo` que pede senha e troca do shell com `chsh` pedindo senha (nos containers, a senha foi dispensada)
+- [ ] Máquina de uso diário com `~/.zshrc` personalizado de verdade
+- [ ] Comandos de uma linha baixando o script do GitHub (só foram testados com um arquivo local)
+- [ ] Workflow do GitHub Actions (ainda não executado no GitHub)
