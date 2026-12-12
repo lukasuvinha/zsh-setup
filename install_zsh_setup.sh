@@ -364,31 +364,76 @@ install_oh_my_zsh() {
 #   "$1" "nome-do-plugin" "https://url-do-repositorio.git" "sha-do-commit"
 # E depois incluí-lo na lista `plugins=(...)` na Seção 4.
 
+# Diz em que pé está a pasta de um plugin. $1 = pasta, $2 = commit fixado.
+#   ausente       não existe (ou está vazia): é só clonar
+#   alheio        tem arquivos, mas não é um repositório git: é do usuário, não mexemos
+#   corrompido    tem .git, mas o git não o reconhece como repositório
+#   atual         já está no commit fixado
+#   desatualizado é um repositório válido em outro commit (ou sem nenhum commit ainda)
+plugin_state() {
+    if [ ! -e "$1" ] || [ -z "$(ls -A "$1")" ]; then
+        echo ausente
+        return 0
+    fi
+    if [ ! -d "$1/.git" ]; then
+        echo alheio
+        return 0
+    fi
+    # --git-dir explícito: o git NÃO sobe para as pastas de cima procurando um
+    # repositório. Sem isso, um .git danificado faria o git trabalhar no repositório
+    # do Oh My Zsh (que é pai desta pasta) e sobrescrever os arquivos dele.
+    if ! git --git-dir="$1/.git" rev-parse --git-dir >/dev/null 2>&1; then
+        echo corrompido
+        return 0
+    fi
+    STATE_HEAD="$(git --git-dir="$1/.git" rev-parse --verify -q HEAD 2>/dev/null || true)"
+    if [ "$STATE_HEAD" = "$2" ]; then
+        echo atual
+    else
+        echo desatualizado
+    fi
+}
+
+# git sempre preso à pasta do plugin (mesma razão do --git-dir acima)
+plugin_git() {
+    git --git-dir="${PLUGIN_DEST}/.git" --work-tree="${PLUGIN_DEST}" "$@"
+}
+
 install_custom_plugin() {
     PLUGIN_NAME="$1"
     PLUGIN_REPO="$2"
     PLUGIN_REF="$3"
     PLUGIN_DEST="${ZSH_CUSTOM_DIR}/plugins/${PLUGIN_NAME}"
 
-    if [ ! -d "${PLUGIN_DEST}/.git" ]; then
-        # Sem .git próprio, o git "subiria" até o repositório do Oh My Zsh
-        if [ -e "$PLUGIN_DEST" ] && [ -n "$(ls -A "$PLUGIN_DEST")" ]; then
+    PLUGIN_STATE="$(plugin_state "$PLUGIN_DEST" "$PLUGIN_REF")"
+    case "$PLUGIN_STATE" in
+        alheio)
             log_warn "${PLUGIN_DEST} não é um repositório git; não vou mexer nela."
             return 0
-        fi
+            ;;
+        atual)
+            log_ok "Plugin ${PLUGIN_NAME} já está na versão fixada."
+            return 0
+            ;;
+        corrompido)
+            # Renomeia em vez de apagar: o que havia lá continua disponível
+            PLUGIN_ASIDE="${PLUGIN_DEST}.corrompido.$(date +%Y%m%d_%H%M%S)_$$"
+            mv "$PLUGIN_DEST" "$PLUGIN_ASIDE"
+            log_warn "O repositório git de ${PLUGIN_NAME} estava danificado. A pasta foi movida para ${PLUGIN_ASIDE}; nada foi apagado."
+            PLUGIN_STATE="ausente"
+            ;;
+    esac
+
+    if [ "$PLUGIN_STATE" = "ausente" ]; then
         git init -q "$PLUGIN_DEST"
     fi
 
     # Vazio quando o repositório acabou de ser criado ou um download foi interrompido
-    CURRENT_REF="$(git -C "$PLUGIN_DEST" rev-parse --verify -q HEAD || true)"
-    if [ "$CURRENT_REF" = "$PLUGIN_REF" ]; then
-        log_ok "Plugin ${PLUGIN_NAME} já está na versão fixada."
-        return 0
-    fi
+    CURRENT_REF="$(plugin_git rev-parse --verify -q HEAD || true)"
 
     log_info "Baixando plugin ${PLUGIN_NAME}..."
-    if git -C "$PLUGIN_DEST" fetch -q --depth=1 "$PLUGIN_REPO" "$PLUGIN_REF" &&
-        git -C "$PLUGIN_DEST" -c advice.detachedHead=false checkout -q "$PLUGIN_REF"; then
+    if plugin_git fetch -q --depth=1 "$PLUGIN_REPO" "$PLUGIN_REF" &&
+        plugin_git -c advice.detachedHead=false checkout -q "$PLUGIN_REF"; then
         log_ok "Plugin ${PLUGIN_NAME} instalado."
     elif [ -n "$CURRENT_REF" ]; then
         log_warn "Não foi possível atualizar ${PLUGIN_NAME} (mantendo versão atual)."
@@ -684,13 +729,11 @@ add_change() {
 
 check_plugin() {
     CHECK_DEST="${ZSH_CUSTOM_DIR}/plugins/$1"
-    if [ -d "${CHECK_DEST}/.git" ]; then
-        if [ "$(git -C "$CHECK_DEST" rev-parse --verify -q HEAD 2>/dev/null || true)" != "$3" ]; then
-            add_change "atualizar o plugin $1 para a versão fixada"
-        fi
-    elif [ ! -e "$CHECK_DEST" ] || [ -z "$(ls -A "$CHECK_DEST")" ]; then
-        add_change "instalar o plugin $1"
-    fi
+    case "$(plugin_state "$CHECK_DEST" "$3")" in
+        ausente) add_change "instalar o plugin $1" ;;
+        desatualizado) add_change "atualizar o plugin $1 para a versão fixada" ;;
+        corrompido) add_change "refazer o plugin $1: o repositório git dele está danificado e a pasta antiga vai para ${CHECK_DEST}.corrompido.<data>" ;;
+    esac
 }
 
 plan_changes() {

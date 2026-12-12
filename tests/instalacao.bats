@@ -749,3 +749,64 @@ STUB
     grep -qx '0 1000 30' "$LOG/gitenv"
     ! grep -vqx '0 1000 30' "$LOG/gitenv"
 }
+
+# --- Plugin com repositório git danificado ------------------------------------------
+
+# Monta um "Oh My Zsh" que é um repositório git (como o de verdade) e devolve o SHA dele
+omz_como_repositorio() {
+    mkdir -p "$FAKE_HOME/.oh-my-zsh"
+    echo framework > "$FAKE_HOME/.oh-my-zsh/oh-my-zsh.sh"
+    git init -q "$FAKE_HOME/.oh-my-zsh"
+    commit_repo "$FAKE_HOME/.oh-my-zsh" omz
+}
+
+@test "[S4] .git vazio no plugin não deixa o git agir no repositório do Oh My Zsh" {
+    pai="$(omz_como_repositorio)"
+    mkdir -p "$FAKE_HOME/.oh-my-zsh/custom/plugins/p/.git"
+    echo meu > "$FAKE_HOME/.oh-my-zsh/custom/plugins/p/arquivo"
+    ref="$(make_repo "$SANDBOX/origem")"
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    # o repositório de cima continua exatamente como estava
+    [ "$(git -C "$FAKE_HOME/.oh-my-zsh" rev-parse HEAD)" = "$pai" ]
+    [ -f "$FAKE_HOME/.oh-my-zsh/oh-my-zsh.sh" ]
+    git -C "$FAKE_HOME/.oh-my-zsh" status --short | grep -v 'custom/' | { ! grep .; }
+    # o plugin foi refeito no commit certo e o que havia ficou guardado
+    [ "$(git -C "$FAKE_HOME/.oh-my-zsh/custom/plugins/p" rev-parse HEAD)" = "$ref" ]
+    [ -f "$(ls -d "$FAKE_HOME"/.oh-my-zsh/custom/plugins/p.corrompido.*)/arquivo" ]
+}
+
+@test "[S4] .git sem HEAD (arquivo apagado) é tratado como corrompido, nunca como o repositório de cima" {
+    pai="$(omz_como_repositorio)"
+    ref="$(make_repo "$SANDBOX/origem")"
+    run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref"
+    rm "$FAKE_HOME/.oh-my-zsh/custom/plugins/p/.git/HEAD"
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$FAKE_HOME/.oh-my-zsh" rev-parse HEAD)" = "$pai" ]
+    [ "$(git -C "$FAKE_HOME/.oh-my-zsh/custom/plugins/p" rev-parse HEAD)" = "$ref" ]
+}
+
+@test "[S4] a pergunta lista o plugin corrompido e 'n' não move nada" {
+    omz_como_repositorio >/dev/null
+    mkdir -p "$FAKE_HOME/.oh-my-zsh/custom/plugins/zsh-completions/.git"
+    run run_lib 'install_packages() { :; }
+        is_interactive() { true; }
+        main' <<< 'n'
+    [[ "$output" == *"zsh-completions"*"danificado"* ]]
+    [ -d "$FAKE_HOME/.oh-my-zsh/custom/plugins/zsh-completions/.git" ]
+    [ -z "$(ls -d "$FAKE_HOME"/.oh-my-zsh/custom/plugins/*.corrompido.* 2>/dev/null)" ]
+}
+
+@test "[S4] plugin que o usuário alterou à mão não é sobrescrito: aviso e versão dele mantida" {
+    ref1="$(make_repo "$SANDBOX/origem")"
+    run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref1"
+    echo "minha edição" > "$FAKE_HOME/.oh-my-zsh/custom/plugins/p/origem.plugin.zsh"
+    echo "# outra versão" > "$SANDBOX/origem/origem.plugin.zsh"
+    ref2="$(commit_repo "$SANDBOX/origem" segundo)"
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref2"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"AVISO"* ]]
+    grep -qx "minha edição" "$FAKE_HOME/.oh-my-zsh/custom/plugins/p/origem.plugin.zsh"
+}
