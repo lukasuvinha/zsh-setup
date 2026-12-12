@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# O workflow só precisa ler o código; nenhuma permissão de escrita
+permissions:
+  contents: read
+
+# Um push novo cancela a execução anterior da mesma branch
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # shellcheck, checagem de sintaxe (dash, bash, zsh) e testes bats com comandos simulados
+  testes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Actions de terceiros fixadas pelo commit (não pela tag, que pode ser movida)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalar o zsh (usado pelos testes de integração e pela checagem de sintaxe)
+        run: sudo apt-get update && sudo apt-get install -y zsh
+      - name: shellcheck, sintaxe e bats
+        run: sh tests/run.sh
+
+  # Instalação completa em containers limpos de várias distribuições (apt, dnf, pacman
+  # e zypper), como usuário comum com sudo. O teste é o mesmo em todas: veja
+  # tests/e2e-container-inner.sh.
+  #
+  # Cada imagem está fixada pelo digest (o que vem depois do @): a tag à esquerda é só
+  # para humanos, e o que vale é o conteúdo exato. Assim o resultado não muda sozinho
+  # quando o fabricante publica outra versão. Para atualizar uma imagem:
+  #   docker buildx imagetools inspect <tag> --format '{{.Manifest.Digest}}'
+  # As rolantes (fedora:latest, archlinux:latest, opensuse/tumbleweed) ficam velhas com
+  # o tempo; o teste atualiza os pacotes dentro do container (no Arch, pacman -Syu).
+  integracao:
+    name: integração (${{ matrix.distro }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: "Ubuntu 22.04"
+            imagem: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"
+          - distro: "Ubuntu 24.04"
+            imagem: "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
+          - distro: "Debian stable"
+            imagem: "debian:stable@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa"
+          - distro: "Linux Mint 23"
+            imagem: "linuxmintd/mint23-amd64@sha256:5e7226aa519fc394766c4535a5a58370421fecf2504df44a8a66df04d3a28034"
+          - distro: "Fedora"
+            imagem: "fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c"
+          - distro: "Arch Linux"
+            imagem: "archlinux:latest@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc"
+          - distro: "openSUSE Tumbleweed"
+            imagem: "opensuse/tumbleweed@sha256:f296bf5d406660cacac5aa9dfc09844a190910141a47a30ed9dd5c033182c65b"
+          - distro: "openSUSE Leap"
+            imagem: "opensuse/leap@sha256:90af7b645d646c8c48d562039294e7073ffee7597752b5d447505171d7d1a446"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalação de ponta a ponta em ${{ matrix.distro }}
+        # A imagem vai por variável de ambiente, nunca colada dentro do comando
+        env:
+          IMAGEM: ${{ matrix.imagem }}
+        run: sh tests/e2e-container.sh "$IMAGEM"

@@ -1,0 +1,7 @@
+docs/
+# Planejamento e relatórios internos
+claude-outputs/
+# Aliases pessoais (específicos da sua máquina; modelo em aliases.example.zsh)
+aliases.local.zsh
+# Ferramentas de teste baixadas por tests/run.sh
+tests/.deps/
