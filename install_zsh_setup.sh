@@ -556,6 +556,15 @@ inspect_zshrc() {
         fi
     fi
 
+    if [ -d "$TARGET_FILE" ]; then
+        log_err "${ZSHRC_FILE} é uma pasta, não um arquivo. Nada foi alterado."
+        exit 1
+    fi
+    if [ -e "$TARGET_FILE" ] && [ ! -r "$TARGET_FILE" ]; then
+        log_err "${ZSHRC_FILE} está sem permissão de leitura. Nada foi alterado."
+        exit 1
+    fi
+
     # Somente leitura é um pedido de "não mexa"
     if [ -e "$TARGET_FILE" ] && [ ! -w "$TARGET_FILE" ]; then
         log_err "${ZSHRC_FILE} está somente leitura. Nada foi alterado."

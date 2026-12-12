@@ -861,3 +861,24 @@ STUB
     run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
     grep -q 'install -y curl' "$LOG/apt"
 }
+
+# --- .zshrc em estado estranho -----------------------------------------------------
+
+@test "[S7] .zshrc sem permissão de leitura: erro claro, nada criado" {
+    [ "$(id -u)" -ne 0 ] || skip "root lê qualquer arquivo; o teste não se aplica"
+    echo x > "$FAKE_HOME/.zshrc"
+    chmod 200 "$FAKE_HOME/.zshrc"
+    run run_lib 'configure_zshrc'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"sem permissão de leitura"* ]]
+    [ "$(ls -A "$FAKE_HOME" | wc -l)" -eq 1 ]
+}
+
+@test "[S7] .zshrc que é uma pasta: erro claro e a pasta não é tocada" {
+    mkdir "$FAKE_HOME/.zshrc"
+    touch "$FAKE_HOME/.zshrc/dentro"
+    run run_lib 'configure_zshrc'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"é uma pasta"* ]]
+    [ "$(ls -A "$FAKE_HOME/.zshrc")" = "dentro" ]
+}
