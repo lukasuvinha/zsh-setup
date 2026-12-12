@@ -73,3 +73,30 @@ STUB
     [ ! -e "$LOG/docker-run" ]
     [ ! -e pwned ]
 }
+
+# F3: o argumento da imagem vai direto para o `docker run`. Um valor que começa com "-" seria
+# lido pelo Docker como OPÇÃO (por exemplo --privileged), não como nome de imagem.
+
+@test "[F3] imagem que começa com '-' é recusada, e o docker nem é chamado" {
+    FAKE_LIVRE_KB=6144000 run sh "$E2E" --privileged
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"imagem"* ]]
+    [ ! -e "$LOG/docker-run" ]
+}
+
+@test "[F3] a recusa vale também para um traço simples e para opções com valor" {
+    for arg in "-v" "--rm" "-e=X"; do
+        FAKE_LIVRE_KB=6144000 run sh "$E2E" "$arg"
+        [ "$status" -ne 0 ]
+        [ ! -e "$LOG/docker-run" ]
+    done
+}
+
+@test "[F3] nome de imagem normal, com ponto, barra, dois-pontos e digest, continua aceito" {
+    for img in "ubuntu:24.04" "opensuse/leap" "debian:stable@sha256:$(printf 'a%.0s' $(seq 1 64))"; do
+        rm -f "$LOG/docker-run"
+        FAKE_LIVRE_KB=6144000 run sh "$E2E" "$img"
+        [ "$status" -eq 0 ]
+        [ -e "$LOG/docker-run" ]
+    done
+}

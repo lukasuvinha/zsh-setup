@@ -7,6 +7,15 @@
 set -eu
 
 IMAGE="${1:?uso: sh tests/e2e-container.sh <imagem, ex.: ubuntu:24.04>}"
+# O nome da imagem vai direto para o `docker`. Se começasse com "-", o Docker o leria como uma
+# OPÇÃO (por exemplo --privileged) e não como nome de imagem. Nome de imagem nunca começa com "-".
+case "$IMAGE" in
+    -*)
+        echo "Nome de imagem inválido: '${IMAGE}' (não pode começar com '-')." >&2
+        exit 1
+        ;;
+esac
+
 # ZSH_SETUP_DIR permite apontar para outra cópia do projeto (por exemplo, a versão antiga)
 ROOT_DIR="${ZSH_SETUP_DIR:-$(dirname "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)")}"
 
