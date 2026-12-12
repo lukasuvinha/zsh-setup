@@ -921,11 +921,12 @@ case "$1" in -u) echo 1000 ;; *) echo tester ;; esac
 STUB
 }
 
-# sudo de mentira: aceita `sudo -v` (checar permissão) e executa o resto do comando
+# sudo de mentira: aceita as consultas de permissão (`sudo -n true` e `sudo -v`) e
+# executa o resto do comando
 sudo_falso() {
     stub sudo <<'STUB'
 echo "$*" >> "$LOG/sudo"
-if [ "$1" = "-v" ]; then exit 0; fi
+if [ "$1" = "-v" ] || [ "$1" = "-n" ]; then exit 0; fi
 exec "$@"
 STUB
 }
@@ -1141,7 +1142,7 @@ STUB
 sudo_que_nega() {
     stub sudo <<'STUB'
 echo "$*" >> "$LOG/sudo"
-if [ "$1" = "-v" ]; then
+if [ "$1" = "-v" ] || [ "$1" = "-n" ]; then
     echo "Sorry, user tester may not run sudo on this host." >&2
     exit 1
 fi
@@ -1217,15 +1218,15 @@ STUB
     [ ! -e "$LOG/apt" ]
 }
 
-@test "[SU] sudo liberado: sudo -v roda uma única vez, antes da instalação" {
+@test "[SU] sudo liberado: a consulta roda uma única vez, antes da instalação" {
     falta_curl_com_zshrc
     apt_que_instala_curl
     sudo_falso
     run run_lib 'for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null'
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(grep -cx -- '-v' "$LOG/sudo")" -eq 1 ]
-    [ "$(head -n 1 "$LOG/sudo")" = "-v" ]
+    [ "$(grep -cE '^(-n true|-v)$' "$LOG/sudo")" -eq 1 ]
+    [ "$(head -n 1 "$LOG/sudo")" = "-n true" ]
     grep -q 'install -y curl' "$LOG/apt"
 }
 
@@ -1255,4 +1256,39 @@ STUB
     run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
     [ "$status" -ne 0 ]
     [[ "$output" == *"root ou sudo"* ]]
+}
+
+# O sudo -v é mais exigente que o sudo comum: com a opção verifypw=all, ele pede senha se QUALQUER
+# regra do usuário não tiver NOPASSWD. O openSUSE traz "ALL ALL=(ALL) ALL" por padrão e a regra
+# NOPASSWD do usuário vem depois: o sudo comum passa (vale a última), o `sudo -v` pede senha.
+# Foi o teste em container (openSUSE) que mostrou isso. A consulta sem senha vem primeiro.
+@test "[SU] sudo -v exige senha mas o sudo sem senha funciona (openSUSE): o script segue" {
+    falta_curl_com_zshrc
+    apt_que_instala_curl
+    stub sudo <<'STUB'
+echo "$*" >> "$LOG/sudo"
+if [ "$1" = "-n" ] && [ "$2" = "true" ]; then exit 0; fi
+if [ "$1" = "-v" ]; then echo "sudo: a password is required" >&2; exit 1; fi
+exec "$@"
+STUB
+    run run_lib 'for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q 'install -y curl' "$LOG/apt"
+}
+
+@test "[SU] sem NOPASSWD, com terminal: o sudo -v pede a senha e o script segue" {
+    falta_curl_com_zshrc
+    apt_que_instala_curl
+    stub sudo <<'STUB'
+echo "$*" >> "$LOG/sudo"
+if [ "$1" = "-n" ]; then echo "sudo: a password is required" >&2; exit 1; fi
+if [ "$1" = "-v" ]; then exit 0; fi
+exec "$@"
+STUB
+    run run_lib 'for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null'
+    [ "$status" -eq 0 ]
+    [ "$(sed -n 1p "$LOG/sudo")" = "-n true" ]
+    [ "$(sed -n 2p "$LOG/sudo")" = "-v" ]
+    grep -q 'install -y curl' "$LOG/apt"
 }

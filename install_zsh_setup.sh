@@ -328,11 +328,22 @@ check_atomic_system() {
 
 # Roda ANTES da pergunta: confirma que o sudo vai deixar instalar pacotes. Sem isso a
 # pessoa responderia "sim" e só então veria o sudo recusar (ou travar sem terminal para
-# a senha). `sudo -v` não executa nada: só valida a senha e a permissão, e o sudo guarda
-# o resultado por alguns minutos, então a instalação não pede a senha de novo.
+# a senha). O sudo guarda a senha por alguns minutos, então a instalação não pede de novo.
+#
+# São duas consultas, nesta ordem:
+#   1. `sudo -n true`  -n = "não pergunte nada": passa se o sudo comum passaria sem
+#      senha (regra NOPASSWD ou senha ainda guardada). Vale também sem terminal.
+#   2. `sudo -v`       valida a senha, pedindo no terminal se for preciso.
+# Só o `sudo -v` não basta: ele é mais exigente que o sudo comum e pede senha se QUALQUER
+# regra do usuário não tiver NOPASSWD. O openSUSE traz "ALL ALL=(ALL) ALL" por padrão, com
+# a regra NOPASSWD do usuário depois dela: o sudo comum passa, mas o `sudo -v` não. Foi o
+# teste em container que mostrou isso. Vale o status de saída, nunca o texto impresso.
 # $1 = pacotes que faltam (só para a mensagem).
 check_sudo_access() {
     [ "$SUDO_CMD" = "sudo" ] || return 0
+    if sudo -n true 2>/dev/null; then
+        return 0
+    fi
     if ! sudo -v; then
         log_err "O sudo não liberou a instalação dos pacotes:${1}"
         log_err "Isso acontece quando esta conta não tem permissão de sudo ou quando não há um terminal para digitar a senha."
