@@ -312,11 +312,13 @@ install_oh_my_zsh() {
         return 0
     fi
 
-    # O instalador oficial recusa pasta existente. Não apagamos nada por conta própria.
-    if [ -e "$OHMYZSH_DIR" ]; then
-        log_err "A instalação em ${OHMYZSH_DIR} está incompleta (falta oh-my-zsh.sh)."
-        log_err "Renomeie a pasta e rode de novo: mv '${OHMYZSH_DIR}' '${OHMYZSH_DIR}.incompleta'"
-        exit 1
+    # O instalador oficial recusa pasta existente. Em vez de apagar, renomeamos: o
+    # que estava lá continua disponível e a instalação nova começa limpa. (-L pega
+    # também um link simbólico quebrado, que -e não enxerga.)
+    if [ -e "$OHMYZSH_DIR" ] || [ -L "$OHMYZSH_DIR" ]; then
+        OMZ_ASIDE="${OHMYZSH_DIR}.incompleta.$(date +%Y%m%d_%H%M%S)_$$"
+        mv "$OHMYZSH_DIR" "$OMZ_ASIDE"
+        log_warn "A pasta ${OHMYZSH_DIR} estava incompleta (sem oh-my-zsh.sh). Foi movida para ${OMZ_ASIDE}; nada foi apagado."
     fi
 
     log_info "Instalando Oh My Zsh em ${OHMYZSH_DIR}..."
@@ -333,7 +335,12 @@ install_oh_my_zsh() {
     # com um aviso enganoso. Um arquivo vazio evita isso (KEEP_ZSHRC o mantém).
     [ -e "${HOME}/.zshrc" ] || : >"${HOME}/.zshrc"
 
-    ZSH="$OHMYZSH_DIR" RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c "$INSTALLER"
+    # `if !` evita que o set -e encerre o script antes de a nossa mensagem aparecer
+    if ! ZSH="$OHMYZSH_DIR" RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c "$INSTALLER"; then
+        log_err "O instalador do Oh My Zsh falhou (rede fora do ar, página de login do Wi-Fi no lugar do script ou erro dele)."
+        log_err "Se ele deixou ${OHMYZSH_DIR} pela metade, a próxima execução a move e tenta de novo."
+        exit 1
+    fi
 
     if [ ! -f "${OHMYZSH_DIR}/oh-my-zsh.sh" ]; then
         log_err "O instalador terminou, mas ${OHMYZSH_DIR}/oh-my-zsh.sh não existe."
@@ -687,7 +694,13 @@ plan_changes() {
     done
     [ -z "$PLAN_PKGS" ] || add_change "instalar os pacotes:${PLAN_PKGS}"
 
-    [ -f "${OHMYZSH_DIR}/oh-my-zsh.sh" ] || add_change "instalar o Oh My Zsh em ${OHMYZSH_DIR}"
+    if [ ! -f "${OHMYZSH_DIR}/oh-my-zsh.sh" ]; then
+        if [ -e "$OHMYZSH_DIR" ] || [ -L "$OHMYZSH_DIR" ]; then
+            add_change "mover a pasta incompleta ${OHMYZSH_DIR} (sem oh-my-zsh.sh) para ${OHMYZSH_DIR}.incompleta.<data> e reinstalar o Oh My Zsh; nada é apagado"
+        else
+            add_change "instalar o Oh My Zsh em ${OHMYZSH_DIR}"
+        fi
+    fi
 
     for_each_plugin check_plugin
 
@@ -720,7 +733,7 @@ plan_changes() {
 
 # Há algo seu que poderia ser quebrado? Máquina limpa não tem nenhum dos dois.
 has_existing_setup() {
-    [ -s "${HOME}/.zshrc" ] || [ -e "$OHMYZSH_DIR" ]
+    [ -s "${HOME}/.zshrc" ] || [ -e "$OHMYZSH_DIR" ] || [ -L "$OHMYZSH_DIR" ]
 }
 
 is_interactive() {

@@ -32,13 +32,53 @@ setup() {
     [ "$status" -ne 0 ]
 }
 
-@test "[A1] pasta incompleta é denunciada e nada é apagado" {
+@test "[A1] pasta sem oh-my-zsh.sh é movida (nada é apagado) e o Oh My Zsh é reinstalado" {
     mkdir -p "$FAKE_HOME/.oh-my-zsh/custom/plugins"
     touch "$FAKE_HOME/.oh-my-zsh/custom/meu-arquivo"
     run run_lib 'install_oh_my_zsh'
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 0 ]
     [[ "$output" == *"incompleta"* ]]
-    [ -f "$FAKE_HOME/.oh-my-zsh/custom/meu-arquivo" ]
+    [ -f "$FAKE_HOME/.oh-my-zsh/oh-my-zsh.sh" ]
+    guardada="$(ls -d "$FAKE_HOME"/.oh-my-zsh.incompleta.*)"
+    [ -f "$guardada/custom/meu-arquivo" ]
+}
+
+@test "[A1] link simbólico quebrado no lugar da pasta também é movido" {
+    ln -s "$FAKE_HOME/nao-existe" "$FAKE_HOME/.oh-my-zsh"
+    run run_lib 'install_oh_my_zsh'
+    [ "$status" -eq 0 ]
+    [ -f "$FAKE_HOME/.oh-my-zsh/oh-my-zsh.sh" ]
+    [ -L "$(ls -d "$FAKE_HOME"/.oh-my-zsh.incompleta.*)" ]
+}
+
+@test "[A1] instalador que cai no meio: erro claro, e a próxima execução se recupera" {
+    FAKE_CURL=partial run run_lib 'install_oh_my_zsh'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"instalador do Oh My Zsh falhou"* ]]
+    [[ "$output" != *"Oh My Zsh instalado"* ]]
+    [ -d "$FAKE_HOME/.oh-my-zsh" ]
+    run run_lib 'install_oh_my_zsh'
+    [ "$status" -eq 0 ]
+    [ -f "$FAKE_HOME/.oh-my-zsh/oh-my-zsh.sh" ]
+    [ -d "$(ls -d "$FAKE_HOME"/.oh-my-zsh.incompleta.*)/custom" ]
+}
+
+@test "[S1] conteúdo baixado que não é script (página de portal de Wi-Fi) dá erro claro" {
+    FAKE_CURL=garbage run run_lib 'install_oh_my_zsh'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ERRO"* ]]
+    [[ "$output" == *"instalador do Oh My Zsh falhou"* ]]
+    [[ "$output" != *"Oh My Zsh instalado"* ]]
+}
+
+@test "[A1] pasta incompleta: a pergunta lista o que será movido e 'n' não toca em nada" {
+    mkdir -p "$FAKE_HOME/.oh-my-zsh/custom"
+    run responde 'n
+'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"mover a pasta incompleta"* ]]
+    [ ! -e "$FAKE_HOME/.oh-my-zsh/oh-my-zsh.sh" ]
+    [ -z "$(ls -d "$FAKE_HOME"/.oh-my-zsh.incompleta.* 2>/dev/null)" ]
 }
 
 @test "[A1] falha na instalação não chega a gerar .zshrc nem a chamar chsh" {
