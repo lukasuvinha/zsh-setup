@@ -1,26 +1,74 @@
 #!/bin/bash
-# Roda DENTRO do container (veja e2e-container.sh). Começa como root só para criar
-# dois usuários comuns com sudo; a instalação em si roda como esses usuários.
+# Roda DENTRO do container (veja e2e-container.sh), em Debian/Ubuntu/Mint (apt),
+# Fedora (dnf), Arch (pacman) e openSUSE (zypper). Começa como root só para criar
+# usuários comuns; a instalação em si roda como esses usuários.
 #
-#   novo    máquina limpa, sem .zshrc
-#   diario  máquina de uso diário, com um .zshrc que já tem conteúdo
+#   semsudo conta comum sem permissão de sudo: o script deve recusar antes de alterar algo
+#   novo    máquina limpa, com sudo, sem .zshrc
+#   diario  máquina de uso diário, com sudo e um .zshrc que já tem conteúdo
 set -u
 
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null
-apt-get install -y -qq sudo >/dev/null
+# ---- preparo: o que as imagens enxutas não trazem (sudo, su, chsh, find) ----
+# Cada família de distribuição instala de um jeito; o script em teste é que deve
+# instalar o resto (zsh, git, curl e, quando faltarem, cmp e awk).
+prepara() {
+    log="$(mktemp)"
+    if ! "$@" >"$log" 2>&1; then
+        echo "FALHOU o preparo: $*"
+        cat "$log"
+        exit 2
+    fi
+    rm -f "$log"
+}
+
+if command -v apt-get >/dev/null 2>&1; then
+    GERENCIADOR=apt
+    export DEBIAN_FRONTEND=noninteractive
+    prepara apt-get update -qq
+    prepara apt-get install -y -qq sudo
+elif command -v dnf >/dev/null 2>&1; then
+    GERENCIADOR=dnf
+    prepara dnf install -y -q sudo util-linux findutils shadow-utils
+    # No Fedora o chsh pode vir num pacote à parte
+    command -v chsh >/dev/null 2>&1 || prepara dnf install -y -q util-linux-user
+elif command -v pacman >/dev/null 2>&1; then
+    GERENCIADOR=pacman
+    # Arch não suporta atualização parcial: atualiza tudo antes, como num sistema em dia
+    prepara pacman -Syu --noconfirm
+    prepara pacman -S --needed --noconfirm sudo
+elif command -v zypper >/dev/null 2>&1; then
+    GERENCIADOR=zypper
+    prepara zypper --non-interactive install sudo util-linux shadow findutils
+else
+    echo "Gerenciador de pacotes não suportado por este teste"
+    exit 2
+fi
+
+# shellcheck disable=SC1091 # /etc/os-release é do sistema do container, não do projeto
+echo "---- sistema: $(. /etc/os-release && echo "$PRETTY_NAME") ($GERENCIADOR) ----"
+for cmd in zsh git curl cmp awk chsh su; do
+    printf '  %-5s %s\n' "$cmd" "$(command -v "$cmd" || echo AUSENTE)"
+done
 
 # Só neste container descartável: deixa o chsh trocar o shell sem pedir senha, para
 # exercitar o chsh de verdade sem precisar de um terminal (a senha em si não é testada)
-sed -i '1i auth sufficient pam_permit.so' /etc/pam.d/chsh
+if [ -f /etc/pam.d/chsh ]; then
+    sed -i '1i auth sufficient pam_permit.so' /etc/pam.d/chsh
+else
+    printf 'auth sufficient pam_permit.so\naccount sufficient pam_permit.so\n' >/etc/pam.d/chsh
+fi
 
-for usuario in novo diario; do
+# semsudo: conta comum SEM permissão de sudo (veja o cenário no fim)
+for usuario in novo diario semsudo; do
     useradd -m -s /bin/bash "$usuario"
+done
+for usuario in novo diario; do
     echo "$usuario ALL=(ALL) NOPASSWD:ALL" >"/etc/sudoers.d/$usuario"
     chmod 440 "/etc/sudoers.d/$usuario"
 done
 echo 'alias antigo="echo do-zshrc-antigo"' >/home/diario/.zshrc
-chown diario:diario /home/diario/.zshrc
+# "usuario:" (sem grupo) usa o grupo principal dele; no openSUSE ele não se chama como o usuário
+chown diario: /home/diario/.zshrc
 
 falhas=0
 ok() { printf 'ok     %s\n' "$1"; }
@@ -43,6 +91,14 @@ cod_e() { [ "$COD" -eq "$1" ]; }
 conta_backups() { find "/home/$1" -maxdepth 1 -name '.zshrc.backup.*' | wc -l; }
 sha() { sha256sum "/home/$1/.zshrc" | cut -d' ' -f1; }
 
+echo "---- semsudo: conta sem permissão de sudo (o sudo de verdade recusa) ----"
+como semsudo 'sh /setup/install_zsh_setup.sh --sim'
+echo "$SAIDA" | tail -n 4
+verifica "sem permissão de sudo: o script recusa" cod_e 1
+verifica "a recusa explica a falta de permissão de sudo" saida_tem "permissão de sudo"
+verifica "a recusa diz que nada foi alterado" saida_tem "Nada foi alterado"
+verifica "nada foi criado na conta" bash -c '[ ! -e /home/semsudo/.oh-my-zsh ] && [ ! -e /home/semsudo/.zshrc ] && [ ! -e /home/semsudo/.zsh-setup.lock ]'
+
 echo "---- novo: máquina limpa ----"
 como novo 'sh /setup/install_zsh_setup.sh'
 echo "$SAIDA" | tail -n 4
@@ -50,6 +106,8 @@ verifica "1ª execução termina bem" cod_e 0
 verifica "1ª execução sem erro" saida_nao_tem "[ERRO]"
 verifica "máquina limpa não pergunta nada" saida_nao_tem "[s/N]"
 verifica "oh-my-zsh.sh existe" test -f /home/novo/.oh-my-zsh/oh-my-zsh.sh
+como novo 'command -v cmp && command -v awk'
+verifica "cmp e awk existem depois da 1ª execução" cod_e 0
 verifica "shell padrão virou zsh (chsh real)" bash -c 'getent passwd novo | cut -d: -f7 | grep -q "/zsh$"'
 
 antes="$(sha novo)"
@@ -89,7 +147,7 @@ verifica "Oh My Zsh sem oh-my-zsh.sh é reinstalado" test -f /home/novo/.oh-my-z
 verifica "a pasta incompleta ficou guardada" bash -c 'ls -d /home/novo/.oh-my-zsh.incompleta.* >/dev/null'
 
 ln -s 999999 /home/novo/.zsh-setup.lock
-chown -h novo:novo /home/novo/.zsh-setup.lock
+chown -h novo: /home/novo/.zsh-setup.lock
 como novo 'sh /setup/install_zsh_setup.sh --sim'
 verifica "trava de processo morto é descartada" cod_e 0
 verifica "trava é removida ao final" test ! -e /home/novo/.zsh-setup.lock

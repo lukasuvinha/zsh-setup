@@ -30,6 +30,8 @@ Proteções adicionais:
 - **Uma execução por vez.** A trava `~/.zsh-setup.lock` impede duas execuções simultâneas. Se uma execução foi interrompida à força, a trava abandonada é descartada sozinha.
 - **Configuração conferida antes de começar.** `HOME` e os valores da Seção 0 (caminhos, commits, tema) são validados antes de qualquer alteração.
 - **Rede com limite de tempo.** Uma conexão que trava não deixa o script esperando para sempre.
+- **`sudo` conferido antes da pergunta.** Se faltam pacotes e a conta não pode usar o `sudo` (sem permissão, ou sem terminal para a senha), o script explica e sai sem alterar nada.
+- **Sistemas atômicos (Silverblue, Kinoite, Bazzite).** Se faltam pacotes, o script não usa o `dnf`: para antes da pergunta e mostra o `rpm-ostree install <pacotes>`, seguido de reinício e de rodar o script de novo. Se nada falta, segue normal, pois só altera a sua pasta pessoal.
 
 Para autorizar sem pergunta, use `--sim`:
 
@@ -123,7 +125,9 @@ Instalação de ponta a ponta num container descartável, como usuário comum co
 sh tests/e2e-container.sh ubuntu:24.04
 ```
 
-O GitHub Actions (`.github/workflows/ci.yml`) roda os dois em cada pull request: `shellcheck` e `bats`, e a instalação completa em Ubuntu 22.04 e 24.04.
+O mesmo teste roda em outras distribuições, trocando a imagem: `debian:stable`, `fedora:latest`, `opensuse/tumbleweed`, `opensuse/leap`, `archlinux:latest` e `linuxmintd/mint23-amd64`. Atenção ao espaço em disco: a imagem do Mint ocupa mais de 3 GB.
+
+O GitHub Actions (`.github/workflows/ci.yml`) roda os dois em cada pull request: `shellcheck` e `bats`, e a instalação completa em Ubuntu 22.04 e 24.04, Debian, Linux Mint 23, Fedora, Arch Linux e openSUSE (Tumbleweed e Leap), com as imagens fixadas pelo digest.
 
 ## Como testar no Docker
 
@@ -141,16 +145,15 @@ docker run --rm -it -v "$PWD":/setup:ro alpine:latest sh -c "/setup/install_zsh_
 
 ## Ainda não testado
 
-Testado em execução real: Ubuntu 22.04 e 24.04 (containers, usuário comum com `sudo`, `apt-get` e `chsh`) e Alpine (container, como root). Os testes automatizados rodam em Ubuntu, com comandos simulados.
+Testado em execução real, em containers e como usuário comum com `sudo` (instalação completa, segunda execução sem alterações, `chsh` e ataques de recuperação): Ubuntu 22.04 e 24.04, Debian 13 (`apt-get`), Fedora 45 (`dnf`), openSUSE Tumbleweed e Leap 16.1 (`zypper`). O Alpine foi testado como root. Fedora e openSUSE não trazem o `cmp` e, no Tumbleweed, nem o `awk`: o script os instala. Os testes automatizados rodam em Ubuntu, com comandos simulados.
 
 Falta testar:
 
-- [ ] Debian (`apt-get`) e Linux Mint
-- [ ] Fedora (`dnf`) e CentOS/RHEL (`yum`)
-- [ ] Arch (`pacman`)
-- [ ] openSUSE (`zypper`)
+- [ ] Linux Mint e Arch Linux (`pacman`): estão na matriz do CI, mas ainda não foram executados
+- [ ] CentOS/RHEL (`yum`)
+- [ ] Sistemas atômicos de verdade (Silverblue, Kinoite, Bazzite): o aviso do `rpm-ostree` só foi exercitado com um marcador simulado
 - [ ] macOS (`brew`)
 - [ ] `sudo` que pede senha e troca do shell com `chsh` pedindo senha (nos containers, a senha foi dispensada)
 - [ ] Máquina de uso diário com `~/.zshrc` personalizado de verdade
 - [ ] Comandos de uma linha baixando o script do GitHub (só foram testados com um arquivo local)
-- [ ] Workflow do GitHub Actions (ainda não executado no GitHub)
+- [ ] A matriz completa do workflow no GitHub: só os jobs de Ubuntu 22.04 e 24.04 já rodaram lá
