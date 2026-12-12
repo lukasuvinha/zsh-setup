@@ -4,7 +4,7 @@ Script de instalação e configuração automatizada do **Zsh** + **Oh My Zsh** 
 
 ## O que faz
 
-1. **Instala dependências** (`zsh`, `git`, `curl`) detectando o gerenciador de pacotes (`apt`, `dnf`, `yum`, `pacman`, `zypper`, `apk` ou `brew`).
+1. **Instala dependências** (`zsh`, `git`, `curl`, e `cmp` e `awk` quando faltam: pacotes `diffutils` e `gawk`) detectando o gerenciador de pacotes (`apt`, `dnf`, `yum`, `pacman`, `zypper`, `apk` ou `brew`).
 2. **Instala o Oh My Zsh** em `~/.oh-my-zsh` de forma não-interativa. Se o download falhar, o script para com erro.
 3. **Instala os plugins** `zsh-autosuggestions`, `zsh-completions` e `zsh-syntax-highlighting`, em versões fixadas por commit.
 4. **Configura o `~/.zshrc`** com tema `bira`, plugins, `~/.local/bin` e NVM.

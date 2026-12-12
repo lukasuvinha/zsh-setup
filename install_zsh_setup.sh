@@ -7,7 +7,7 @@
 # Se já houver configuração, mostra o que mudaria e pergunta antes de alterar.
 # Use --sim para autorizar sem pergunta.
 # O que este script faz:
-#   1. Instala dependências básicas (zsh, git, curl)
+#   1. Instala dependências básicas (zsh, git, curl, cmp, awk)
 #   2. Instala o Oh My Zsh (modo não-interativo)
 #   3. Instala plugins/extensões customizadas no Oh My Zsh
 #   4. Escreve no ~/.zshrc um bloco gerenciado (tema, plugins, PATH, NVM)
@@ -242,9 +242,52 @@ check_privileges() {
 }
 
 # ==============================================================================
-# SEÇÃO 1: INSTALAÇÃO DE DEPENDÊNCIAS (zsh, git, curl)
+# SEÇÃO 1: INSTALAÇÃO DE DEPENDÊNCIAS (zsh, git, curl, cmp, awk)
 # ==============================================================================
 # Detecta o gerenciador de pacotes do sistema e instala o que estiver faltando.
+
+# Comandos que o script usa e que podem faltar em imagens enxutas (Fedora, Arch,
+# openSUSE). O cmp compara o .zshrc novo com o atual; o awk reescreve o bloco dele.
+# Sem checar, o cmp ausente fazia o script achar que o .zshrc sempre mudou (um
+# backup novo a cada execução) e o awk ausente derrubava tudo no meio.
+REQUIRED_COMMANDS="zsh git curl cmp awk"
+
+# Ferramentas básicas que o script NÃO instala: vêm com qualquer sistema. Se faltarem,
+# melhor um erro claro do que "mktemp: not found" no meio de uma alteração.
+BASE_COMMANDS="id date mktemp cat cp mv rm ln mkdir chmod ls dirname readlink grep cut"
+
+# Nome do pacote que traz cada comando. Quase sempre é o mesmo nome; as exceções:
+package_for() {
+    case "$1" in
+        cmp) printf '%s\n' "diffutils" ;;
+        awk) printf '%s\n' "gawk" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# Preenche MISSING_CMDS (comandos que faltam) e MISSING_PKGS (pacotes que os trazem)
+find_missing() {
+    MISSING_CMDS=""
+    MISSING_PKGS=""
+    for cmd in $REQUIRED_COMMANDS; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            MISSING_CMDS="${MISSING_CMDS} ${cmd}"
+            MISSING_PKGS="${MISSING_PKGS} $(package_for "$cmd")"
+        fi
+    done
+}
+
+check_base_tools() {
+    MISSING_BASE=""
+    for cmd in $BASE_COMMANDS; do
+        command -v "$cmd" >/dev/null 2>&1 || MISSING_BASE="${MISSING_BASE} ${cmd}"
+    done
+    if [ -n "$MISSING_BASE" ]; then
+        log_err "Faltam ferramentas básicas do sistema, que este script não instala:${MISSING_BASE}"
+        log_err "Instale o pacote coreutils (ou o equivalente da sua distribuição) e rode de novo."
+        exit 1
+    fi
+}
 
 # Define SUDO_CMD ("sudo" ou vazio) ou encerra com erro claro. Roda também ANTES da
 # pergunta de confirmação (veja main), para o usuário não autorizar algo que já se
@@ -263,16 +306,10 @@ resolve_sudo() {
 }
 
 install_packages() {
-    MISSING_PKGS=""
-
-    for pkg in zsh git curl; do
-        if ! command -v "$pkg" >/dev/null 2>&1; then
-            MISSING_PKGS="${MISSING_PKGS} ${pkg}"
-        fi
-    done
+    find_missing
 
     if [ -z "$MISSING_PKGS" ]; then
-        log_ok "Dependências (zsh, git, curl) já estão instaladas."
+        log_ok "Dependências (${REQUIRED_COMMANDS}) já estão instaladas."
         return 0
     fi
 
@@ -309,6 +346,16 @@ install_packages() {
         brew install $MISSING_PKGS
     else
         log_err "Gerenciador de pacotes não reconhecido. Instale manualmente:${MISSING_PKGS}"
+        exit 1
+    fi
+
+    # Confere o resultado: instalar "com sucesso" um pacote que não trouxe o comando
+    # (nome diferente na distribuição, por exemplo) só empurraria o erro para depois.
+    PKGS_REQUESTED="$MISSING_PKGS"
+    find_missing
+    if [ -n "$MISSING_CMDS" ]; then
+        log_err "Os pacotes${PKGS_REQUESTED} foram instalados, mas ainda faltam os comandos:${MISSING_CMDS}"
+        log_err "Instale-os manualmente e rode o script de novo."
         exit 1
     fi
 
@@ -756,10 +803,8 @@ check_plugin() {
 plan_changes() {
     CHANGES=""
 
-    PLAN_PKGS=""
-    for pkg in zsh git curl; do
-        command -v "$pkg" >/dev/null 2>&1 || PLAN_PKGS="${PLAN_PKGS} ${pkg}"
-    done
+    find_missing
+    PLAN_PKGS="$MISSING_PKGS"
     [ -z "$PLAN_PKGS" ] || add_change "instalar os pacotes:${PLAN_PKGS}"
 
     if [ ! -f "${OHMYZSH_DIR}/oh-my-zsh.sh" ]; then
@@ -773,18 +818,24 @@ plan_changes() {
     for_each_plugin check_plugin
 
     inspect_zshrc
-    PLAN_TMP="$(mktemp)"
-    build_zshrc "$PLAN_TMP"
     if [ ! -s "$TARGET_FILE" ]; then
         add_change "criar o ${ZSHRC_FILE}"
-    elif ! cmp -s "$PLAN_TMP" "$TARGET_FILE"; then
-        if [ "$HAS_BLOCK" = "true" ]; then
+    elif [ "$HAS_BLOCK" != "true" ]; then
+        # Sem o bloco do script, o arquivo é sempre diferente do que seria gerado:
+        # a substituição é certa e não precisa de cmp nem de awk para saber disso.
+        add_change "substituir o seu ${ZSHRC_FILE} (não foi gerado por este script)"
+    elif ! command -v cmp >/dev/null 2>&1 || ! command -v awk >/dev/null 2>&1; then
+        # Comparar exige cmp e awk, que serão instalados logo adiante. Em vez de
+        # quebrar (ou chutar), o plano diz o que vai acontecer.
+        add_change "conferir o bloco do zsh-setup no ${ZSHRC_FILE} e reescrevê-lo se estiver diferente (a comparação precisa de cmp e awk, que serão instalados antes)"
+    else
+        PLAN_TMP="$(mktemp)"
+        build_zshrc "$PLAN_TMP"
+        if ! cmp -s "$PLAN_TMP" "$TARGET_FILE"; then
             add_change "reescrever o bloco do zsh-setup no ${ZSHRC_FILE}, que está diferente do que seria gerado (edição manual ou outra versão do script)"
-        else
-            add_change "substituir o seu ${ZSHRC_FILE} (não foi gerado por este script)"
         fi
+        rm -f "$PLAN_TMP"
     fi
-    rm -f "$PLAN_TMP"
 
     if find_local_aliases && [ ! -e "$ALIASES_DEST" ]; then
         add_change "criar o ${ALIASES_DEST} com os seus aliases"
@@ -854,6 +905,7 @@ parse_args() {
 
 main() {
     parse_args "$@"
+    check_base_tools
     check_privileges
     validate_config
     acquire_lock

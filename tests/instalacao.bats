@@ -252,8 +252,12 @@ setup() {
 
 @test "[M4] pacman não usa -Sy" {
     rm "$STUBS/curl"    # curl "ausente" faz o script tentar instalar
-    stub pacman <<'EOF'
-echo "$*" >> "$LOG/pacman"
+    # O pacman falso "instala" o curl (cria o comando), como o de verdade faria: o script
+    # agora confere, depois de instalar, se o comando apareceu
+    stub pacman <<EOF
+echo "\$*" >> "\$LOG/pacman"
+printf '#!/bin/sh\n' > "$STUBS/curl"
+chmod +x "$STUBS/curl"
 EOF
     stub sudo <<'EOF'
 exec "$@"
@@ -905,4 +909,134 @@ STUB
     [ "$status" -eq 0 ]
     [[ "$output" == *"já é o seu shell padrão"* ]]
     [ ! -e "$LOG/chsh" ]
+}
+
+# --- Dependências escondidas: cmp e awk ------------------------------------------------
+# O script usa cmp (comparar o .zshrc) e awk (reescrever o bloco). Em imagens enxutas de
+# Fedora, Arch e openSUSE eles não existem. Antes, sem cmp o script achava que o .zshrc
+# sempre mudou (um backup novo a cada execução) e, sem awk, morria com "awk: not found".
+
+# Faz o papel de um usuário comum (não root), como em uma conta de verdade
+id_nao_root() {
+    stub id <<'STUB'
+case "$1" in -u) echo 1000 ;; *) echo tester ;; esac
+STUB
+}
+
+# sudo de mentira: aceita `sudo -v` (checar permissão) e executa o resto do comando
+sudo_falso() {
+    stub sudo <<'STUB'
+echo "$*" >> "$LOG/sudo"
+if [ "$1" = "-v" ]; then exit 0; fi
+exec "$@"
+STUB
+}
+
+# apt-get de mentira que "instala" cmp e awk: cria os comandos na pasta dos stubs,
+# apontando para os de verdade. Registra os argumentos em $LOG/apt.
+apt_que_instala() {
+    local real_cmp real_awk
+    real_cmp="$(command -v cmp)"
+    real_awk="$(command -v awk)"
+    stub apt-get <<STUB
+echo "\$*" >> "\$LOG/apt"
+for p in "\$@"; do
+    case "\$p" in
+        diffutils) ln -sf "$real_cmp" "$STUBS/cmp" ;;
+        gawk) ln -sf "$real_awk" "$STUBS/awk" ;;
+    esac
+done
+STUB
+}
+
+@test "[H1] cada comando obrigatório aponta para o pacote certo" {
+    run run_lib 'printf "%s %s %s %s %s" "$(package_for zsh)" "$(package_for git)" "$(package_for curl)" "$(package_for cmp)" "$(package_for awk)"'
+    [ "$status" -eq 0 ]
+    [ "$output" = "zsh git curl diffutils gawk" ]
+}
+
+@test "[H1] sem cmp, o plano lista o pacote diffutils" {
+    rm "$TOOLS/cmp"
+    run run_lib 'plan_changes; printf "%s" "$CHANGES"'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"instalar os pacotes: diffutils"* ]]
+}
+
+@test "[H1] sem awk e com bloco no .zshrc, o plano não quebra e avisa que vai conferir depois" {
+    run_lib 'configure_zshrc'
+    rm "$TOOLS/awk"
+    run run_lib 'plan_changes; printf "%s" "$CHANGES"'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"instalar os pacotes: gawk"* ]]
+    [[ "$output" == *"conferir o bloco do zsh-setup"* ]]
+}
+
+@test "[H1] sem awk e sem bloco no .zshrc, a substituição já aparece no plano" {
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    rm "$TOOLS/awk"
+    run run_lib 'plan_changes; printf "%s" "$CHANGES"'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"substituir o seu"* ]]
+}
+
+@test "[H1] sem cmp e sem awk: instala diffutils e gawk e termina bem" {
+    make_full_script
+    rm "$TOOLS/cmp" "$TOOLS/awk"
+    apt_que_instala
+    sudo_falso
+    id_nao_root
+    run in_sandbox dash "$SANDBOX/script.sh" --sim
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q 'install -y diffutils gawk' "$LOG/apt"
+    zsh -n "$FAKE_HOME/.zshrc"
+}
+
+@test "[H1] sem cmp, duas execuções seguidas geram no máximo 1 backup" {
+    make_full_script
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    rm "$TOOLS/cmp"
+    apt_que_instala
+    sudo_falso
+    id_nao_root
+    run in_sandbox dash "$SANDBOX/script.sh" --sim
+    [ "$status" -eq 0 ]
+    FAKE_SHELL=/bin/zsh run in_sandbox dash "$SANDBOX/script.sh" --sim
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Nada a alterar"* ]]
+    [ "$(ls -A "$FAKE_HOME" | grep -c '^\.zshrc\.backup\.')" -le 1 ]
+}
+
+@test "[H1] pacote instalado mas o comando continua ausente: erro claro, sem dizer que deu certo" {
+    rm "$TOOLS/awk"
+    stub apt-get <<'STUB'
+echo "$*" >> "$LOG/apt"
+STUB
+    sudo_falso
+    id_nao_root
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ainda faltam"*"awk"* ]]
+    [[ "$output" != *"Dependências instaladas com sucesso"* ]]
+}
+
+@test "[H1] falta cmp e não há gerenciador de pacotes: erro claro e nada alterado" {
+    rm "$TOOLS/cmp"
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    sudo_falso
+    id_nao_root
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"diffutils"* ]]
+    [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+    [ ! -e "$FAKE_HOME/.oh-my-zsh" ]
+}
+
+@test "[H1] ferramenta básica ausente (mktemp): erro claro antes de qualquer alteração" {
+    rm "$TOOLS/mktemp"
+    run run_lib 'main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ferramentas básicas"*"mktemp"* ]]
+    [ "$(ls -A "$FAKE_HOME" | wc -l)" -eq 0 ]
 }
