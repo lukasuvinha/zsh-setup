@@ -12,7 +12,7 @@ ROOT_DIR="${ZSH_SETUP_DIR:-$(dirname "$(CDPATH='' cd -- "$(dirname -- "$0")" && 
 
 # ---- Guarda de espaço em disco ----------------------------------------------------------
 # Baixar uma imagem grande com o disco quase cheio pode derrubar outros serviços da mesma
-# máquina (o Linux Mint 23 tem 3,4 GB). Por isso o teste confere o espaço ANTES de baixar.
+# máquina (a do Linux Mint ocupa gigabytes). Por isso o teste confere o espaço ANTES de baixar.
 # Imagem que ainda não está no Docker exige 4000 MB livres; uma que já está, 800 MB (o que o
 # container consome ao instalar os pacotes). E2E_MIN_FREE_MB troca os dois limites, para
 # quem sabe o que está fazendo.

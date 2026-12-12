@@ -1,6 +1,6 @@
 # Testes da guarda de espaço em disco do tests/e2e-container.sh.
 # O `docker` e o `df` aqui são falsos: nada é baixado nem executado de verdade.
-# Por que existe: ao baixar a imagem do Linux Mint 23 (3,4 GB) num servidor com o disco a
+# Por que existe: ao baixar uma imagem de distribuição completa (3,4 GB) num servidor com o disco a
 # 99%, o espaço livre chegou a 0 MB e derrubou serviços que rodavam na mesma máquina.
 
 E2E="${E2E_UNDER_TEST:-${BATS_TEST_DIRNAME}/e2e-container.sh}"

@@ -125,9 +125,9 @@ Instalação de ponta a ponta num container descartável, como usuário comum co
 sh tests/e2e-container.sh ubuntu:24.04
 ```
 
-O mesmo teste roda em outras distribuições, trocando a imagem: `debian:stable`, `fedora:latest`, `opensuse/tumbleweed`, `opensuse/leap`, `archlinux:latest` e `linuxmintd/mint23-amd64`. Atenção ao espaço em disco: a imagem do Mint ocupa mais de 3 GB. Por isso o teste confere o espaço livre antes de baixar e recusa se for pouco (4000 MB para imagem nova, 800 MB para uma que já está no Docker). Para trocar o limite, use `E2E_MIN_FREE_MB=<megabytes> sh tests/e2e-container.sh <imagem>`.
+O mesmo teste roda em outras distribuições, trocando a imagem: `debian:stable`, `fedora:latest`, `opensuse/tumbleweed`, `opensuse/leap`, `archlinux:latest` e `linuxmintd/mint22.3-amd64`. Atenção ao espaço em disco: a imagem do Mint ocupa gigabytes. Por isso o teste confere o espaço livre antes de baixar e recusa se for pouco (4000 MB para imagem nova, 800 MB para uma que já está no Docker). Para trocar o limite, use `E2E_MIN_FREE_MB=<megabytes> sh tests/e2e-container.sh <imagem>`.
 
-O GitHub Actions (`.github/workflows/ci.yml`) roda os dois em cada pull request: `shellcheck` e `bats`, e a instalação completa em Ubuntu 22.04 e 24.04, Debian, Linux Mint 23, Fedora, Arch Linux e openSUSE (Tumbleweed e Leap), com as imagens fixadas pelo digest.
+O GitHub Actions (`.github/workflows/ci.yml`) roda os dois em cada pull request: `shellcheck` e `bats`, e a instalação completa em Ubuntu 22.04 e 24.04, Debian, Linux Mint 22.3, Fedora, Arch Linux e openSUSE (Tumbleweed e Leap), com as imagens fixadas pelo digest.
 
 ## Como testar no Docker
 
@@ -145,15 +145,15 @@ docker run --rm -it -v "$PWD":/setup:ro alpine:latest sh -c "/setup/install_zsh_
 
 ## Ainda não testado
 
-Testado em execução real, em containers e como usuário comum com `sudo` (instalação completa, segunda execução sem alterações, `chsh` e ataques de recuperação): Ubuntu 22.04 e 24.04, Debian 13 (`apt-get`), Fedora 45 (`dnf`), openSUSE Tumbleweed e Leap 16.1 (`zypper`). O Alpine foi testado como root. Fedora e openSUSE não trazem o `cmp` e, no Tumbleweed, nem o `awk`: o script os instala. Os testes automatizados rodam em Ubuntu, com comandos simulados.
+Testado em execução real, em containers e como usuário comum com `sudo` (instalação completa, segunda execução sem alterações, `chsh` e ataques de recuperação): Ubuntu 22.04 e 24.04, Debian 13 (`apt-get`), Fedora 45 (`dnf`), openSUSE Tumbleweed e Leap 16.1 (`zypper`). O Arch Linux (`pacman`) passou no CI do GitHub. O Alpine foi testado como root. Fedora e openSUSE não trazem o `cmp` e, no Tumbleweed, nem o `awk`: o script os instala. Os testes automatizados rodam em Ubuntu, com comandos simulados.
 
 Falta testar:
 
-- [ ] Linux Mint e Arch Linux (`pacman`): estão na matriz do CI, mas ainda não foram executados
+- [ ] Linux Mint 22.3: está na matriz do CI, mas ainda não foi executado
 - [ ] CentOS/RHEL (`yum`)
 - [ ] Sistemas atômicos de verdade (Silverblue, Kinoite, Bazzite): o aviso do `rpm-ostree` e o uso do `brew` só foram exercitados com um marcador e comandos simulados nos testes bats; nenhum teste em container ou máquina real
 - [ ] macOS (`brew`)
 - [ ] `sudo` que pede senha e troca do shell com `chsh` pedindo senha (nos containers, a senha foi dispensada)
 - [ ] Máquina de uso diário com `~/.zshrc` personalizado de verdade
 - [ ] Comandos de uma linha baixando o script do GitHub (só foram testados com um arquivo local)
-- [ ] A matriz completa do workflow no GitHub: só os jobs de Ubuntu 22.04 e 24.04 já rodaram lá
+- [ ] A matriz completa do workflow no GitHub: o job do Linux Mint 22.3 ainda não rodou lá
