@@ -25,6 +25,46 @@ fi
 # Guardado aqui porque, dentro de funções, alguns shells mudam o valor de $0
 SCRIPT_PATH="$0"
 
+# Quebra de linha, para usar em comparações (sh não tem '\n' dentro de aspas)
+NL='
+'
+
+# ==============================================================================
+# MENSAGENS
+# ==============================================================================
+
+log_info() {
+    printf '[INFO] %s\n' "$1"
+}
+
+log_ok() {
+    printf '[OK]   %s\n' "$1"
+}
+
+log_warn() {
+    printf '[AVISO] %s\n' "$1"
+}
+
+log_err() {
+    printf '[ERRO] %s\n' "$1" >&2
+}
+
+# ==============================================================================
+# VERIFICAÇÃO DO HOME
+# ==============================================================================
+# Todos os caminhos abaixo nascem de $HOME. Vazio, relativo ou "/" faria o script
+# gravar em lugares inesperados (como /.zshrc, quando rodado como root).
+case "${HOME:-}" in
+    "" | "/" | [!/]* | *"$NL"*)
+        log_err "HOME precisa ser o caminho absoluto de uma pasta pessoal (valor atual: '${HOME:-}')."
+        exit 1
+        ;;
+esac
+if [ ! -d "$HOME" ]; then
+    log_err "A pasta HOME ('${HOME}') não existe."
+    exit 1
+fi
+
 # ==============================================================================
 # SEÇÃO 0: CONFIGURAÇÕES EDITÁVEIS (EDITE AQUI MANUALMENTE)
 # ==============================================================================
@@ -59,20 +99,64 @@ BLOCK_END="# <<< zsh-setup <<<"
 # FUNÇÕES AUXILIARES (LOG E UTILITÁRIOS)
 # ==============================================================================
 
-log_info() {
-    printf '[INFO] %s\n' "$1"
+# Confere os valores da Seção 0 ANTES de qualquer alteração. Valor vazio, fora do
+# formato ou com aspas/$ iria quebrar o ~/.zshrc gerado ou instalar versão errada.
+check_safe_path() {
+    case "$2" in
+        /*) ;;
+        *)
+            log_err "$1 precisa ser um caminho absoluto (valor atual: '$2')."
+            exit 1
+            ;;
+    esac
+    # O que será gravado no .zshrc: a parte dentro do HOME vira $HOME literal
+    SAFE_REST="$(portable_path "$2")"
+    # shellcheck disable=SC2016 # o texto literal "$HOME" é o que queremos remover
+    SAFE_REST="${SAFE_REST#'$HOME'/}"
+    case "$SAFE_REST" in
+        *'"'* | *'$'* | *'`'* | *\\* | *"$NL"*)
+            log_err "$1 tem aspas, \$, crase, barra invertida ou quebra de linha, que quebrariam o ~/.zshrc: '$2'"
+            exit 1
+            ;;
+    esac
 }
 
-log_ok() {
-    printf '[OK]   %s\n' "$1"
+# Um commit do git tem exatamente 40 caracteres hexadecimais
+check_ref() {
+    case "$2" in
+        *[!0-9a-f]* | "")
+            log_err "$1 precisa ser um commit completo (40 caracteres 0-9 a-f); valor atual: '$2'"
+            exit 1
+            ;;
+    esac
+    if [ "${#2}" -ne 40 ]; then
+        log_err "$1 precisa ter 40 caracteres; tem ${#2}."
+        exit 1
+    fi
 }
 
-log_warn() {
-    printf '[AVISO] %s\n' "$1"
+check_bool() {
+    if [ "$2" != "true" ] && [ "$2" != "false" ]; then
+        log_err "$1 deve ser \"true\" ou \"false\" (valor atual: '$2')."
+        exit 1
+    fi
 }
 
-log_err() {
-    printf '[ERRO] %s\n' "$1" >&2
+validate_config() {
+    check_safe_path OHMYZSH_DIR "$OHMYZSH_DIR"
+    check_safe_path ZSH_CUSTOM_DIR "$ZSH_CUSTOM_DIR"
+    check_ref REF_OHMYZSH_INSTALLER "$REF_OHMYZSH_INSTALLER"
+    check_ref REF_AUTOSUGGESTIONS "$REF_AUTOSUGGESTIONS"
+    check_ref REF_COMPLETIONS "$REF_COMPLETIONS"
+    check_ref REF_SYNTAX_HIGHLIGHTING "$REF_SYNTAX_HIGHLIGHTING"
+    check_bool BACKUP_ZSHRC "$BACKUP_ZSHRC"
+    check_bool SET_DEFAULT_SHELL "$SET_DEFAULT_SHELL"
+    case "$ZSH_THEME_NAME" in
+        *[!A-Za-z0-9._-]*)
+            log_err "ZSH_THEME_NAME só aceita letras, números, ponto, hífen e sublinhado (valor atual: '$ZSH_THEME_NAME')."
+            exit 1
+            ;;
+    esac
 }
 
 # `sudo ./script` faria a configuração para o usuário errado ou deixaria arquivos
@@ -627,6 +711,7 @@ parse_args() {
 main() {
     parse_args "$@"
     check_privileges
+    validate_config
     # Pastas do Oh My Zsh graváveis pelo grupo fazem o Zsh recusar os completions
     # ("Insecure completion-dependent directories"). O instalador oficial faz o mesmo.
     umask g-w,o-w

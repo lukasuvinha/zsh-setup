@@ -503,3 +503,69 @@ responde() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"Nada a alterar"* ]]
 }
+
+# --- Validação do ambiente e da configuração ------------------------------------
+
+# Roda o script inteiro com um HOME específico ("__ausente__" = variável não definida)
+roda_com_home() {
+    if [ "$1" = "__ausente__" ]; then
+        env -i PATH="${STUBS}:${TOOLS}" LOG="$LOG" dash "$SCRIPT" --sim
+    else
+        env -i HOME="$1" PATH="${STUBS}:${TOOLS}" LOG="$LOG" dash "$SCRIPT" --sim
+    fi
+}
+
+@test "[S5] HOME ausente, vazio, relativo, '/' ou inexistente: erro claro e nada criado" {
+    cd "$SANDBOX"
+    for valor in __ausente__ "" relativo / "$SANDBOX/nao-existe"; do
+        run roda_com_home "$valor"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"ERRO"* ]]
+        [[ "$output" == *"HOME"* ]]
+    done
+    [ ! -e "$SANDBOX/nao-existe" ]
+    [ ! -e "$SANDBOX/relativo" ]
+}
+
+@test "[S5] configuração inválida é recusada antes de qualquer alteração" {
+    casos=(
+        's|^OHMYZSH_DIR=.*|OHMYZSH_DIR=""|'
+        's|^OHMYZSH_DIR=.*|OHMYZSH_DIR="relativo/omz"|'
+        's|^OHMYZSH_DIR=.*|OHMYZSH_DIR="/tmp/a\\"b"|'
+        's|^OHMYZSH_DIR=.*|OHMYZSH_DIR=\x27/tmp/a$b\x27|'
+        's|^ZSH_CUSTOM_DIR=.*|ZSH_CUSTOM_DIR=""|'
+        's|^REF_COMPLETIONS=.*|REF_COMPLETIONS=""|'
+        's|^REF_COMPLETIONS=.*|REF_COMPLETIONS="abc123"|'
+        's|^REF_AUTOSUGGESTIONS=.*|REF_AUTOSUGGESTIONS="zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"|'
+        's|^REF_OHMYZSH_INSTALLER=.*|REF_OHMYZSH_INSTALLER="master"|'
+        's|^ZSH_THEME_NAME=.*|ZSH_THEME_NAME="a\\"b"|'
+        's|^ZSH_THEME_NAME=.*|ZSH_THEME_NAME="a b"|'
+        's|^BACKUP_ZSHRC=.*|BACKUP_ZSHRC="talvez"|'
+        's|^SET_DEFAULT_SHELL=.*|SET_DEFAULT_SHELL="sim"|'
+    )
+    for expr in "${casos[@]}"; do
+        sed "$expr" "$SCRIPT" > "$SANDBOX/s.sh"
+        run in_sandbox dash "$SANDBOX/s.sh" --sim
+        echo "caso: $expr"
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"ERRO"* ]]
+        [ ! -e "$FAKE_HOME/.zshrc" ]
+        [ ! -e "$FAKE_HOME/.oh-my-zsh" ]
+    done
+}
+
+@test "[S3] HOME com espaço, aspas, \$, parênteses e & funciona e a 2ª execução não muda nada" {
+    for nome in 'home com espaço' "home'aspas" 'home$cifrao' 'home(parenteses)' 'home&e;ponto'; do
+        FAKE_HOME="$SANDBOX/$nome"
+        mkdir -p "$FAKE_HOME"
+        run run_lib "$FAKES; main --sim"
+        echo "[$nome] $output"
+        [ "$status" -eq 0 ]
+        FAKE_SHELL=/bin/zsh run run_lib "$FAKES; main </dev/null"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"Nada a alterar"* ]]
+        zsh -n "$FAKE_HOME/.zshrc"
+        ! grep -qF "$nome" "$FAKE_HOME/.zshrc"
+    done
+}

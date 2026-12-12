@@ -3,7 +3,9 @@
 # Assim é impossível um teste chamar o sudo, o apt ou o chsh de verdade.
 
 ROOT_DIR="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
-SCRIPT="${ROOT_DIR}/install_zsh_setup.sh"
+# SCRIPT_UNDER_TEST permite rodar os testes contra outra versão do script (por
+# exemplo a anterior, para provar que o teste novo falha antes da correção)
+SCRIPT="${SCRIPT_UNDER_TEST:-${ROOT_DIR}/install_zsh_setup.sh}"
 
 setup_sandbox() {
     SANDBOX="${BATS_TEST_TMPDIR}"
