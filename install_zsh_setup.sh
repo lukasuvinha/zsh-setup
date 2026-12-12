@@ -326,6 +326,21 @@ check_atomic_system() {
     exit 1
 }
 
+# Roda ANTES da pergunta: confirma que o sudo vai deixar instalar pacotes. Sem isso a
+# pessoa responderia "sim" e só então veria o sudo recusar (ou travar sem terminal para
+# a senha). `sudo -v` não executa nada: só valida a senha e a permissão, e o sudo guarda
+# o resultado por alguns minutos, então a instalação não pede a senha de novo.
+# $1 = pacotes que faltam (só para a mensagem).
+check_sudo_access() {
+    [ "$SUDO_CMD" = "sudo" ] || return 0
+    if ! sudo -v; then
+        log_err "O sudo não liberou a instalação dos pacotes:${1}"
+        log_err "Isso acontece quando esta conta não tem permissão de sudo ou quando não há um terminal para digitar a senha."
+        log_err "Nada foi alterado. Peça a um administrador, rode como root ou instale esses pacotes manualmente e rode o script de novo."
+        exit 1
+    fi
+}
+
 install_packages() {
     find_missing
 
@@ -947,6 +962,7 @@ main() {
     if [ -n "$PLAN_PKGS" ]; then
         check_atomic_system "$PLAN_PKGS"
         resolve_sudo "$PLAN_PKGS"
+        check_sudo_access "$PLAN_PKGS"
     fi
     confirm_changes
 

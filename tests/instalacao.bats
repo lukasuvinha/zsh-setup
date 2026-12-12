@@ -859,9 +859,7 @@ STUB
 
 @test "[S6] com sudo disponível, a instalação de pacotes segue normal" {
     sem_como_instalar
-    stub sudo <<'STUB'
-exec "$@"
-STUB
+    sudo_falso
     run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
     grep -q 'install -y curl' "$LOG/apt"
 }
@@ -1132,4 +1130,129 @@ STUB
     [[ "$output" == *"rpm-ostree install zsh"* ]]
     [ ! -e "$SANDBOX/injetado" ]
     [ ! -e "$LOG/dnf" ]
+}
+
+# --- Conta sem permissão de sudo: parar antes da pergunta ------------------------------------
+# O sudo existe, mas esta conta não pode usá-lo (ou não há terminal para a senha). O script
+# roda `sudo -v` antes de perguntar: se falhar, explica e sai sem alterar nada. Quando passa,
+# o sudo guarda a senha por alguns minutos e a instalação não precisa pedir de novo.
+
+# sudo que recusa: `sudo -v` falha, e qualquer outro uso fica registrado em $LOG/sudo-executou
+sudo_que_nega() {
+    stub sudo <<'STUB'
+echo "$*" >> "$LOG/sudo"
+if [ "$1" = "-v" ]; then
+    echo "Sorry, user tester may not run sudo on this host." >&2
+    exit 1
+fi
+echo "$*" >> "$LOG/sudo-executou"
+exec "$@"
+STUB
+}
+
+# Tira o curl do PATH e cria um apt-get que o "instala" (devolve o curl de teste),
+# registrando a chamada. Assim o script segue até o fim depois da instalação.
+apt_que_instala_curl() {
+    mv "$STUBS/curl" "$SANDBOX/curl-guardado"
+    stub apt-get <<STUB
+echo "\$*" >> "\$LOG/apt"
+cp "$SANDBOX/curl-guardado" "$STUBS/curl"
+STUB
+}
+
+# Faltando o curl, com .zshrc existente (a pergunta apareceria), conta comum
+falta_curl_com_zshrc() {
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    id_nao_root
+}
+
+@test "[SU] sudo recusa: explica e sai ANTES da pergunta, sem alterar nada" {
+    falta_curl_com_zshrc
+    apt_que_instala_curl
+    sudo_que_nega
+    run run_lib 'for_each_plugin() { :; }; is_interactive() { true; }; main' <<< 's'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"permissão de sudo"* ]]
+    [[ "$output" == *"terminal"* ]]
+    [[ "$output" == *"Nada foi alterado"* ]]
+    [[ "$output" != *"[s/N]"* ]]
+    [ ! -e "$LOG/apt" ]
+    [ ! -e "$LOG/sudo-executou" ]
+    [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+    [ ! -e "$FAKE_HOME/.oh-my-zsh" ]
+}
+
+@test "[SU] sudo recusa: o mesmo vale com --sim e sem terminal" {
+    falta_curl_com_zshrc
+    apt_que_instala_curl
+    sudo_que_nega
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"permissão de sudo"* ]]
+    [ ! -e "$LOG/apt" ]
+    [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+}
+
+@test "[SU] sudo recusa em silêncio (só o status de erro): o script também para" {
+    falta_curl_com_zshrc
+    apt_que_instala_curl
+    stub sudo <<'STUB'
+exit 1
+STUB
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"permissão de sudo"* ]]
+    [ ! -e "$LOG/apt" ]
+}
+
+@test "[SU] o sudo só diz 'ok' mas sai com erro: vale o status, não o texto" {
+    falta_curl_com_zshrc
+    apt_que_instala_curl
+    stub sudo <<'STUB'
+echo "ok, tudo certo"
+exit 1
+STUB
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    [ ! -e "$LOG/apt" ]
+}
+
+@test "[SU] sudo liberado: sudo -v roda uma única vez, antes da instalação" {
+    falta_curl_com_zshrc
+    apt_que_instala_curl
+    sudo_falso
+    run run_lib 'for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx -- '-v' "$LOG/sudo")" -eq 1 ]
+    [ "$(head -n 1 "$LOG/sudo")" = "-v" ]
+    grep -q 'install -y curl' "$LOG/apt"
+}
+
+@test "[SU] root não chama o sudo -v" {
+    stub id <<'STUB'
+echo 0
+STUB
+    apt_que_instala_curl
+    sudo_falso
+    run run_lib 'for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null'
+    [ "$status" -eq 0 ]
+    [ ! -e "$LOG/sudo" ]
+    grep -q 'install -y curl' "$LOG/apt"
+}
+
+@test "[SU] sem pacote faltando, o sudo nem é chamado" {
+    id_nao_root
+    sudo_que_nega
+    run run_lib 'for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null'
+    [ "$status" -eq 0 ]
+    [ ! -e "$LOG/sudo" ]
+}
+
+@test "[SU] sem sudo nenhum, a mensagem antiga (root ou sudo) continua valendo" {
+    falta_curl_com_zshrc
+    apt_que_instala_curl
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"root ou sudo"* ]]
 }
