@@ -310,18 +310,42 @@ resolve_sudo() {
     fi
 }
 
-# Sistema atômico (Silverblue, Kinoite, Bazzite): o sistema é somente leitura e pacote
-# novo entra por `rpm-ostree install` seguido de reinício. O dnf não serve ali, então o
-# script para (de preferência ANTES da pergunta, veja main) e explica o caminho certo.
+# Sistema atômico (Silverblue, Kinoite, Bazzite)? O marcador é criado ao iniciar o sistema.
+is_atomic_system() {
+    [ -n "$OSTREE_MARKER" ] && [ -e "$OSTREE_MARKER" ]
+}
+
+# Escolhe como instalar pacotes e guarda em PKG_MANAGER (vazio se não reconhecer nenhum).
+# Em sistema atômico com Homebrew, o brew vem ANTES do dnf: o dnf não instala nada ali, e o
+# Homebrew instala dentro da pasta do usuário, sem tocar no sistema somente leitura. Fora
+# disso, vale a ordem de sempre.
+detect_package_manager() {
+    PKG_MANAGER=""
+    if is_atomic_system && command -v brew >/dev/null 2>&1; then
+        PKG_MANAGER="brew"
+        return 0
+    fi
+    for pm in apt-get dnf yum pacman zypper apk brew; do
+        if command -v "$pm" >/dev/null 2>&1; then
+            PKG_MANAGER="$pm"
+            return 0
+        fi
+    done
+}
+
+# Sistema atômico SEM Homebrew: o sistema é somente leitura e pacote novo entra por
+# `rpm-ostree install` seguido de reinício. O dnf não serve ali, então o script para (de
+# preferência ANTES da pergunta, veja main) e explica o caminho certo.
 # $1 = pacotes que faltam. Se nada falta, o script só mexe no HOME e segue normal.
 check_atomic_system() {
-    if [ -z "$OSTREE_MARKER" ] || [ ! -e "$OSTREE_MARKER" ] || [ -z "${1:-}" ]; then
+    if ! is_atomic_system || [ -z "${1:-}" ] || command -v brew >/dev/null 2>&1; then
         return 0
     fi
     log_err "Este é um sistema atômico (Silverblue, Kinoite, Bazzite ou parecido): o dnf não instala pacotes aqui."
     log_err "Faltam:${1}"
     log_err "Instale com:  rpm-ostree install${1}"
     log_err "Depois reinicie o computador (systemctl reboot) e rode este script de novo."
+    log_err "Alternativa sem reiniciar: instale o Homebrew (https://brew.sh) e rode este script de novo; ele usa o brew nestes sistemas."
     log_err "Nada foi alterado."
     exit 1
 }
@@ -367,37 +391,48 @@ install_packages() {
 
     resolve_sudo "$MISSING_PKGS"
 
-    if command -v apt-get >/dev/null 2>&1; then
-        $SUDO_CMD apt-get update
-        # shellcheck disable=SC2086
-        $SUDO_CMD env DEBIAN_FRONTEND=noninteractive apt-get install -y $MISSING_PKGS
-    elif command -v dnf >/dev/null 2>&1; then
-        # shellcheck disable=SC2086
-        $SUDO_CMD dnf install -y $MISSING_PKGS
-    elif command -v yum >/dev/null 2>&1; then
-        # shellcheck disable=SC2086
-        $SUDO_CMD yum install -y $MISSING_PKGS
-    elif command -v pacman >/dev/null 2>&1; then
-        # Sem -y: sincronizar a lista sem atualizar o sistema (atualização parcial)
-        # não é suportado pelo Arch e pode quebrar programas já instalados.
-        # shellcheck disable=SC2086
-        if ! $SUDO_CMD pacman -S --needed --noconfirm $MISSING_PKGS; then
-            log_err "O pacman falhou. Atualize o sistema (sudo pacman -Syu) e rode o script de novo."
+    detect_package_manager
+    case "$PKG_MANAGER" in
+        apt-get)
+            $SUDO_CMD apt-get update
+            # shellcheck disable=SC2086
+            $SUDO_CMD env DEBIAN_FRONTEND=noninteractive apt-get install -y $MISSING_PKGS
+            ;;
+        dnf)
+            # shellcheck disable=SC2086
+            $SUDO_CMD dnf install -y $MISSING_PKGS
+            ;;
+        yum)
+            # shellcheck disable=SC2086
+            $SUDO_CMD yum install -y $MISSING_PKGS
+            ;;
+        pacman)
+            # Sem -y: sincronizar a lista sem atualizar o sistema (atualização parcial)
+            # não é suportado pelo Arch e pode quebrar programas já instalados.
+            # shellcheck disable=SC2086
+            if ! $SUDO_CMD pacman -S --needed --noconfirm $MISSING_PKGS; then
+                log_err "O pacman falhou. Atualize o sistema (sudo pacman -Syu) e rode o script de novo."
+                exit 1
+            fi
+            ;;
+        zypper)
+            # shellcheck disable=SC2086
+            $SUDO_CMD zypper install -y $MISSING_PKGS
+            ;;
+        apk)
+            # shellcheck disable=SC2086
+            $SUDO_CMD apk add --no-cache $MISSING_PKGS
+            ;;
+        brew)
+            # O brew instala na pasta do usuário: sem sudo, nunca
+            # shellcheck disable=SC2086
+            brew install $MISSING_PKGS
+            ;;
+        *)
+            log_err "Gerenciador de pacotes não reconhecido. Instale manualmente:${MISSING_PKGS}"
             exit 1
-        fi
-    elif command -v zypper >/dev/null 2>&1; then
-        # shellcheck disable=SC2086
-        $SUDO_CMD zypper install -y $MISSING_PKGS
-    elif command -v apk >/dev/null 2>&1; then
-        # shellcheck disable=SC2086
-        $SUDO_CMD apk add --no-cache $MISSING_PKGS
-    elif command -v brew >/dev/null 2>&1; then
-        # shellcheck disable=SC2086
-        brew install $MISSING_PKGS
-    else
-        log_err "Gerenciador de pacotes não reconhecido. Instale manualmente:${MISSING_PKGS}"
-        exit 1
-    fi
+            ;;
+    esac
 
     # Confere o resultado: instalar "com sucesso" um pacote que não trouxe o comando
     # (nome diferente na distribuição, por exemplo) só empurraria o erro para depois.
@@ -1008,8 +1043,12 @@ main() {
     # Sem como instalar o que falta, melhor saber antes de a pessoa responder "sim"
     if [ -n "$PLAN_PKGS" ]; then
         check_atomic_system "$PLAN_PKGS"
-        resolve_sudo "$PLAN_PKGS"
-        check_sudo_access "$PLAN_PKGS"
+        detect_package_manager
+        # O brew instala na pasta do próprio usuário: não precisa (nem consulta) o sudo
+        if [ "$PKG_MANAGER" != "brew" ]; then
+            resolve_sudo "$PLAN_PKGS"
+            check_sudo_access "$PLAN_PKGS"
+        fi
     fi
     confirm_changes
 

@@ -1402,3 +1402,84 @@ STUB
     [ "$status" -eq 0 ]
     [[ "$output" == *"já está atualizado"* ]]
 }
+
+# --- Sistema atômico COM Homebrew (Bazzite e parecidos) ------------------------------------------
+# O Homebrew instala dentro da pasta do usuário, sem root e sem mexer no sistema (que é somente
+# leitura). Havendo brew, o script o usa em vez de parar. E, como o brew não usa sudo, o sudo
+# também não é consultado nesse caso (vale para o macOS, que tem sudo e brew).
+
+# Atômico sem o zsh, com um brew de mentira que "instala" o zsh e um sudo que recusa tudo
+atomico_com_brew() {
+    local real_zsh
+    real_zsh="$(command -v zsh)"
+    atomico_sem_zsh
+    sudo_que_nega
+    stub brew <<STUB
+echo "\$*" >> "\$LOG/brew"
+ln -sf "$real_zsh" "$STUBS/zsh"
+STUB
+}
+
+@test "[AB] atômico com brew: instala com o brew, sem dnf e sem sudo" {
+    atomico_com_brew
+    run run_lib "OSTREE_MARKER='$SANDBOX/ostree-booted'; for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'install zsh' "$LOG/brew"
+    [ ! -e "$LOG/dnf" ]
+    [ ! -e "$LOG/sudo" ]
+    [[ "$output" != *"rpm-ostree"* ]]
+}
+
+@test "[AB] atômico com brew: a pergunta de confirmação aparece, o script não para" {
+    atomico_com_brew
+    run run_lib "OSTREE_MARKER='$SANDBOX/ostree-booted'; for_each_plugin() { :; }; install_all_custom_plugins() { :; }; is_interactive() { true; }; main" <<< 's'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[s/N]"* ]]
+    grep -qx 'install zsh' "$LOG/brew"
+}
+
+@test "[AB] atômico com brew: install_packages chamado direto usa o brew e nunca o dnf" {
+    atomico_com_brew
+    run run_lib "OSTREE_MARKER='$SANDBOX/ostree-booted'; install_packages"
+    [ "$status" -eq 0 ]
+    grep -qx 'install zsh' "$LOG/brew"
+    [ ! -e "$LOG/dnf" ]
+}
+
+@test "[AB] atômico sem brew: a mensagem de parada sugere o Homebrew como alternativa" {
+    atomico_sem_zsh
+    run run_lib "OSTREE_MARKER='$SANDBOX/ostree-booted'; for_each_plugin() { :; }; main --sim </dev/null"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rpm-ostree install zsh"* ]]
+    [[ "$output" == *"Homebrew"* ]]
+    [ ! -e "$LOG/dnf" ]
+}
+
+@test "[AB] fora de sistema atômico, com apt e brew instalados, o apt tem prioridade" {
+    falta_curl_com_zshrc
+    apt_que_instala_curl
+    sudo_falso
+    stub brew <<'STUB'
+echo "$*" >> "$LOG/brew"
+STUB
+    run run_lib 'for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null'
+    [ "$status" -eq 0 ]
+    grep -q 'install -y curl' "$LOG/apt"
+    [ ! -e "$LOG/brew" ]
+}
+
+@test "[AB] gerenciador brew (macOS): não consulta o sudo, mesmo havendo sudo" {
+    falta_curl_com_zshrc
+    mv "$STUBS/curl" "$SANDBOX/curl-guardado"
+    stub brew <<STUB
+echo "\$*" >> "\$LOG/brew"
+cp "$SANDBOX/curl-guardado" "$STUBS/curl"
+STUB
+    sudo_que_nega
+    run run_lib 'for_each_plugin() { :; }; install_all_custom_plugins() { :; }; main --sim </dev/null'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'install curl' "$LOG/brew"
+    [ ! -e "$LOG/sudo" ]
+}

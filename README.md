@@ -31,7 +31,7 @@ Proteções adicionais:
 - **Configuração conferida antes de começar.** `HOME` e os valores da Seção 0 (caminhos, commits, tema) são validados antes de qualquer alteração.
 - **Rede com limite de tempo.** Uma conexão que trava não deixa o script esperando para sempre.
 - **`sudo` conferido antes da pergunta.** Se faltam pacotes e a conta não pode usar o `sudo` (sem permissão, ou sem terminal para a senha), o script explica e sai sem alterar nada.
-- **Sistemas atômicos (Silverblue, Kinoite, Bazzite).** Se faltam pacotes, o script não usa o `dnf`: para antes da pergunta e mostra o `rpm-ostree install <pacotes>`, seguido de reinício e de rodar o script de novo. Se nada falta, segue normal, pois só altera a sua pasta pessoal.
+- **Sistemas atômicos (Silverblue, Kinoite, Bazzite).** O script nunca usa o `dnf` neles. Se faltam pacotes e o Homebrew (`brew`) está instalado, usa o `brew`, que instala na sua pasta pessoal e dispensa o `sudo`. Sem o `brew`, para antes da pergunta e mostra o `rpm-ostree install <pacotes>`, seguido de reinício e de rodar o script de novo. Se nada falta, segue normal, pois só altera a sua pasta pessoal.
 
 Para autorizar sem pergunta, use `--sim`:
 
@@ -151,7 +151,7 @@ Falta testar:
 
 - [ ] Linux Mint e Arch Linux (`pacman`): estão na matriz do CI, mas ainda não foram executados
 - [ ] CentOS/RHEL (`yum`)
-- [ ] Sistemas atômicos de verdade (Silverblue, Kinoite, Bazzite): o aviso do `rpm-ostree` só foi exercitado com um marcador simulado
+- [ ] Sistemas atômicos de verdade (Silverblue, Kinoite, Bazzite): o aviso do `rpm-ostree` e o uso do `brew` só foram exercitados com um marcador e comandos simulados nos testes bats; nenhum teste em container ou máquina real
 - [ ] macOS (`brew`)
 - [ ] `sudo` que pede senha e troca do shell com `chsh` pedindo senha (nos containers, a senha foi dispensada)
 - [ ] Máquina de uso diário com `~/.zshrc` personalizado de verdade
