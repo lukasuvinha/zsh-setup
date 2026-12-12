@@ -17,7 +17,7 @@ setup_sandbox() {
 
     local tool path
     for tool in sh dash bash zsh env cat cp mv rm mkdir dirname basename date cut grep \
-        awk sed mktemp cmp touch chmod ls head wc git id readlink tr printf sort ln find stat; do
+        awk sed mktemp cmp touch chmod ls head wc git id readlink tr printf sort ln find stat sleep kill rmdir; do
         path="$(command -v "$tool")" && ln -sf "$path" "${TOOLS}/${tool}"
     done
 
@@ -25,13 +25,25 @@ setup_sandbox() {
     LIB="${SANDBOX}/lib.sh"
     sed '/^main "\$@"$/d' "$SCRIPT" > "$LIB"
 
+    # curl falso. Modos (FAKE_CURL): ok, fail, empty, noop, garbage, partial, lento, script.
+    # Aceita -o arquivo, como o curl de verdade.
     stub curl <<'EOF'
 echo "$*" >> "$LOG/curl"
+saida=""
+while [ $# -gt 0 ]; do
+    if [ "$1" = "-o" ]; then saida="$2"; shift; fi
+    shift
+done
+emit() { if [ -n "$saida" ]; then cat > "$saida"; else cat; fi; }
 case "${FAKE_CURL:-ok}" in
-    fail)  echo "curl: (6) Could not resolve host" >&2; exit 6 ;;
-    empty) exit 0 ;;
-    noop)  echo 'true' ;;
-    ok)    echo 'mkdir -p "$ZSH" && touch "$ZSH/oh-my-zsh.sh"' ;;
+    fail)    echo "curl: (6) Could not resolve host" >&2; exit 6 ;;
+    empty)   : | emit ;;
+    noop)    echo 'true' | emit ;;
+    garbage) echo '<html><body>Faça login no Wi-Fi (</body></html>' | emit ;;
+    partial) echo 'mkdir -p "$ZSH/custom"; echo "caiu no meio" >&2; exit 1' | emit ;;
+    lento)   sleep 2; echo 'mkdir -p "$ZSH" && touch "$ZSH/oh-my-zsh.sh"' | emit ;;
+    script)  echo 'echo EXECUTOU' | emit ;;
+    ok)      echo 'mkdir -p "$ZSH" && touch "$ZSH/oh-my-zsh.sh"' | emit ;;
 esac
 EOF
     stub chsh <<'EOF'
@@ -71,4 +83,19 @@ commit_repo() {
     git -C "$1" add -A
     git -C "$1" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$2"
     git -C "$1" rev-parse HEAD
+}
+
+# Cria $SANDBOX/script.sh: o script inteiro, mas baixando os plugins de repositórios
+# locais (que fazem o papel do GitHub) e com os commits fixados trocados pelos locais
+make_full_script() {
+    local ra rc rs
+    ra="$(make_repo "$SANDBOX/gh/zsh-autosuggestions")"
+    rc="$(make_repo "$SANDBOX/gh/zsh-completions")"
+    rs="$(make_repo "$SANDBOX/gh/zsh-syntax-highlighting")"
+    sed -e "s/^REF_AUTOSUGGESTIONS=.*/REF_AUTOSUGGESTIONS=\"$ra\"/" \
+        -e "s/^REF_COMPLETIONS=.*/REF_COMPLETIONS=\"$rc\"/" \
+        -e "s/^REF_SYNTAX_HIGHLIGHTING=.*/REF_SYNTAX_HIGHLIGHTING=\"$rs\"/" \
+        -e "s#https://github.com/zsh-users/#file://$SANDBOX/gh/#" \
+        -e 's#\.git" "\$REF_#" "$REF_#' \
+        "$SCRIPT" > "$SANDBOX/script.sh"
 }

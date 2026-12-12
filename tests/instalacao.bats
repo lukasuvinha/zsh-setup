@@ -310,15 +310,7 @@ install_local_aliases"
 
 @test "[B5] roda inteiro em sh POSIX, bash e zsh, duas vezes seguidas" {
     head -n1 "$SCRIPT" | grep -qx '#!/bin/sh'
-    ref_a="$(make_repo "$SANDBOX/gh/zsh-autosuggestions")"
-    ref_c="$(make_repo "$SANDBOX/gh/zsh-completions")"
-    ref_s="$(make_repo "$SANDBOX/gh/zsh-syntax-highlighting")"
-    sed -e "s/^REF_AUTOSUGGESTIONS=.*/REF_AUTOSUGGESTIONS=\"$ref_a\"/" \
-        -e "s/^REF_COMPLETIONS=.*/REF_COMPLETIONS=\"$ref_c\"/" \
-        -e "s/^REF_SYNTAX_HIGHLIGHTING=.*/REF_SYNTAX_HIGHLIGHTING=\"$ref_s\"/" \
-        -e "s#https://github.com/zsh-users/#file://$SANDBOX/gh/#" \
-        -e 's#\.git" "\$REF_#" "$REF_#' \
-        "$SCRIPT" > "$SANDBOX/script.sh"
+    make_full_script
 
     for interpretador in dash bash zsh; do
         FAKE_HOME="$SANDBOX/home-$interpretador"
@@ -567,5 +559,91 @@ roda_com_home() {
         [[ "$output" == *"Nada a alterar"* ]]
         zsh -n "$FAKE_HOME/.zshrc"
         ! grep -qF "$nome" "$FAKE_HOME/.zshrc"
+    done
+}
+
+# --- Trava contra execuções simultâneas -------------------------------------------
+
+@test "[S8] execução em andamento (PID vivo) faz a segunda ser recusada, em dash, bash e zsh" {
+    sleep 60 & vivo=$!
+    ln -s "$vivo" "$FAKE_HOME/.zsh-setup.lock"
+    make_full_script
+    for interpretador in dash bash zsh; do
+        run in_sandbox "$interpretador" "$SANDBOX/script.sh" --sim
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"outra execução"* ]]
+        [ ! -e "$FAKE_HOME/.zshrc" ]
+        [ ! -e "$FAKE_HOME/.oh-my-zsh" ]
+    done
+    kill "$vivo"
+}
+
+@test "[S8] trava de processo que já morreu é descartada" {
+    sleep 0.1 & morto=$!
+    wait "$morto" || true
+    ln -s "$morto" "$FAKE_HOME/.zsh-setup.lock"
+    run run_lib "$FAKES; main --sim"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"trava abandonada"* ]]
+}
+
+@test "[S8] trava que não é nossa não é apagada sozinha e a mensagem diz como proceder" {
+    mkdir "$FAKE_HOME/.zsh-setup.lock"
+    run run_lib "$FAKES; main --sim"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rm -r"* ]]
+    [ -d "$FAKE_HOME/.zsh-setup.lock" ]
+}
+
+@test "[S8] a trava é liberada no sucesso, no erro, ao cancelar a pergunta e em dash, bash e zsh" {
+    make_full_script
+    for interpretador in dash bash zsh; do
+        FAKE_HOME="$SANDBOX/h-$interpretador"; mkdir -p "$FAKE_HOME"
+        run in_sandbox "$interpretador" "$SANDBOX/script.sh" --sim
+        [ "$status" -eq 0 ]
+        [ ! -e "$FAKE_HOME/.zsh-setup.lock" ]
+        # erro no meio do caminho
+        FAKE_HOME="$SANDBOX/e-$interpretador"; mkdir -p "$FAKE_HOME"
+        FAKE_CURL=fail run in_sandbox "$interpretador" "$SANDBOX/script.sh" --sim
+        [ "$status" -ne 0 ]
+        [ ! -e "$FAKE_HOME/.zsh-setup.lock" ]
+        # resposta "não" à pergunta
+        echo conteudo > "$FAKE_HOME/.zshrc"
+        run bash -c 'printf "n\n" | "$@"' _ env -i HOME="$FAKE_HOME" PATH="$STUBS:$TOOLS" LOG="$LOG" "$interpretador" "$SANDBOX/script.sh"
+        [ ! -e "$FAKE_HOME/.zsh-setup.lock" ]
+    done
+}
+
+@test "[S8] interromper a execução (SIGTERM) também libera a trava" {
+    make_full_script
+    # `env` troca de lugar com o dash (exec), então $! é o PID do próprio dash
+    env -i HOME="$FAKE_HOME" PATH="$STUBS:$TOOLS" LOG="$LOG" FAKE_CURL=lento \
+        dash "$SANDBOX/script.sh" --sim >/dev/null 2>&1 &
+    pid=$!
+    for _ in $(seq 1 50); do [ -L "$FAKE_HOME/.zsh-setup.lock" ] && break; sleep 0.1; done
+    [ -L "$FAKE_HOME/.zsh-setup.lock" ]
+    kill -TERM "$pid"
+    wait "$pid" || true
+    [ ! -e "$FAKE_HOME/.zsh-setup.lock" ]
+}
+
+@test "[S8] duas execuções completas ao mesmo tempo: nenhuma corrompe nada" {
+    make_full_script
+    for rodada in 1 2 3 4 5 6; do
+        FAKE_HOME="$SANDBOX/r$rodada"; mkdir -p "$FAKE_HOME"
+        in_sandbox dash "$SANDBOX/script.sh" --sim >"$SANDBOX/o1" 2>&1 & a=$!
+        in_sandbox dash "$SANDBOX/script.sh" --sim >"$SANDBOX/o2" 2>&1 & b=$!
+        ea=0; eb=0
+        wait "$a" || ea=$?
+        wait "$b" || eb=$?
+        # quem não conseguiu a trava recebe a mensagem clara; ninguém falha por outro motivo
+        if [ "$ea" -ne 0 ]; then grep -q "outra execução" "$SANDBOX/o1"; fi
+        if [ "$eb" -ne 0 ]; then grep -q "outra execução" "$SANDBOX/o2"; fi
+        [ "$ea" -eq 0 ] || [ "$eb" -eq 0 ]
+        [ "$(grep -cxF '# >>> zsh-setup >>>' "$FAKE_HOME/.zshrc")" -eq 1 ]
+        [ ! -e "$FAKE_HOME/.zsh-setup.lock" ]
+        for p in zsh-autosuggestions zsh-completions zsh-syntax-highlighting; do
+            git -C "$FAKE_HOME/.oh-my-zsh/custom/plugins/$p" fsck --no-progress >/dev/null 2>&1
+        done
     done
 }

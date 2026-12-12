@@ -95,6 +95,15 @@ REF_SYNTAX_HIGHLIGHTING="71cc62871d79f0e68bfd6ccecbc624bb1a0ebbc2"
 BLOCK_BEGIN="# >>> zsh-setup >>>"
 BLOCK_END="# <<< zsh-setup <<<"
 
+# Trava que impede duas execuções ao mesmo tempo. É um link simbólico cujo "destino" é
+# o PID de quem a tem: criar link é atômico e já nasce com a informação, sem o
+# instante em que a trava existiria sem dono (como aconteceria com mkdir + arquivo).
+LOCK_LINK="${HOME}/.zsh-setup.lock"
+HAS_LOCK="false"
+
+# Arquivo temporário do novo .zshrc; apagado em qualquer saída (veja cleanup)
+NEW_TMP=""
+
 # ==============================================================================
 # FUNÇÕES AUXILIARES (LOG E UTILITÁRIOS)
 # ==============================================================================
@@ -157,6 +166,62 @@ validate_config() {
             exit 1
             ;;
     esac
+}
+
+# Roda sempre que o script termina: no fim normal, em erro (set -e), com Ctrl+C ou
+# kill. Sem isso, uma interrupção deixaria a trava e arquivos temporários para trás.
+cleanup() {
+    if [ -n "$NEW_TMP" ]; then
+        rm -f "$NEW_TMP"
+    fi
+    if [ "$HAS_LOCK" = "true" ]; then
+        rm -f "$LOCK_LINK"
+    fi
+}
+
+# INT/TERM/HUP viram `exit`, e o `exit` dispara o trap EXIT (que chama cleanup).
+# Fica fora de função de propósito: no zsh, trap dentro de função vale só até ela acabar.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# Só uma execução por vez: duas ao mesmo tempo disputam os mesmos arquivos e o git
+# falha com "shallow.lock".
+acquire_lock() {
+    # `ln -s` com destino que já é uma pasta cria o link DENTRO dela e "dá certo"
+    if [ -e "$LOCK_LINK" ] && [ ! -L "$LOCK_LINK" ]; then
+        log_err "Existe ${LOCK_LINK}, mas não foi criado por este script. Se não houver outra execução em andamento, remova e rode de novo: rm -r '${LOCK_LINK}'"
+        exit 1
+    fi
+
+    # -n: se o destino for um link, trata como arquivo comum em vez de seguir o link
+    if ln -sn "$$" "$LOCK_LINK" 2>/dev/null; then
+        HAS_LOCK="true"
+        return 0
+    fi
+
+    LOCK_PID="$(readlink "$LOCK_LINK" 2>/dev/null || true)"
+    case "$LOCK_PID" in
+        "" | *[!0-9]*)
+            # Não é uma trava nossa; não apagamos às cegas
+            log_err "Existe ${LOCK_LINK}, mas não foi criado por este script. Se não houver outra execução em andamento, remova e rode de novo: rm -r '${LOCK_LINK}'"
+            exit 1
+            ;;
+    esac
+    # kill -0 não mata ninguém: só pergunta se o processo existe
+    if kill -0 "$LOCK_PID" 2>/dev/null; then
+        log_err "Já existe outra execução do zsh-setup em andamento (PID ${LOCK_PID}). Aguarde ela terminar."
+        exit 1
+    fi
+
+    log_warn "Descartando trava abandonada da execução ${LOCK_PID}, que não existe mais."
+    rm -f "$LOCK_LINK"
+    if ! ln -sn "$$" "$LOCK_LINK" 2>/dev/null; then
+        log_err "Outra execução assumiu a trava neste instante. Tente de novo."
+        exit 1
+    fi
+    HAS_LOCK="true"
 }
 
 # `sudo ./script` faria a configuração para o usuário errado ou deixaria arquivos
@@ -485,8 +550,6 @@ configure_zshrc() {
     # Temporário na mesma pasta do destino: assim o `mv` final é atômico e uma
     # interrupção nunca deixa o .zshrc pela metade
     NEW_TMP="$(mktemp "${TARGET_FILE}.XXXXXX")"
-    # Remove o temporário mesmo se algo falhar no meio
-    trap 'rm -f "$NEW_TMP"' EXIT
 
     if [ -f "$TARGET_FILE" ]; then
         cp -p "$TARGET_FILE" "$NEW_TMP" # herda as permissões do original
@@ -712,6 +775,7 @@ main() {
     parse_args "$@"
     check_privileges
     validate_config
+    acquire_lock
     # Pastas do Oh My Zsh graváveis pelo grupo fazem o Zsh recusar os completions
     # ("Insecure completion-dependent directories"). O instalador oficial faz o mesmo.
     umask g-w,o-w
