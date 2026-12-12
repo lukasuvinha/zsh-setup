@@ -810,3 +810,54 @@ omz_como_repositorio() {
     [[ "$output" == *"AVISO"* ]]
     grep -qx "minha edição" "$FAKE_HOME/.oh-my-zsh/custom/plugins/p/origem.plugin.zsh"
 }
+
+# --- Sem como instalar pacotes: parar antes de perguntar ---------------------------
+
+# Máquina com configuração existente, faltando o curl, sem sudo e sem ser root
+sem_como_instalar() {
+    rm "$STUBS/curl"
+    echo 'meu conteudo' > "$FAKE_HOME/.zshrc"
+    stub id <<'STUB'
+case "$1" in -u) echo 1000 ;; *) echo tester ;; esac
+STUB
+    stub apt-get <<'STUB'
+echo "$*" >> "$LOG/apt"
+STUB
+}
+
+@test "[S6] faltam pacotes e não há root nem sudo: o erro vem ANTES da pergunta" {
+    sem_como_instalar
+    run run_lib 'for_each_plugin() { :; }; is_interactive() { true; }; main' <<< 's'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"root ou sudo"* ]]
+    [[ "$output" != *"[s/N]"* ]]
+    [ ! -e "$LOG/apt" ]
+    [ "$(cat "$FAKE_HOME/.zshrc")" = 'meu conteudo' ]
+}
+
+@test "[S6] o erro de falta de sudo aparece também com --sim e sem terminal" {
+    sem_como_instalar
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"root ou sudo"* ]]
+}
+
+@test "[S6] com brew (macOS) não exige sudo" {
+    sem_como_instalar
+    rm "$STUBS/apt-get"   # no macOS não existe apt-get
+    stub brew <<'STUB'
+echo "$*" >> "$LOG/brew"
+STUB
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [[ "$output" != *"root ou sudo"* ]]
+    grep -qx 'install curl' "$LOG/brew"
+}
+
+@test "[S6] com sudo disponível, a instalação de pacotes segue normal" {
+    sem_como_instalar
+    stub sudo <<'STUB'
+exec "$@"
+STUB
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    grep -q 'install -y curl' "$LOG/apt"
+}

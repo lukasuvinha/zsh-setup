@@ -246,6 +246,22 @@ check_privileges() {
 # ==============================================================================
 # Detecta o gerenciador de pacotes do sistema e instala o que estiver faltando.
 
+# Define SUDO_CMD ("sudo" ou vazio) ou encerra com erro claro. Roda também ANTES da
+# pergunta de confirmação (veja main), para o usuário não autorizar algo que já se
+# sabe que não vai funcionar. $1 = pacotes que faltam (só para a mensagem).
+resolve_sudo() {
+    SUDO_CMD=""
+    if [ "$(id -u)" -ne 0 ]; then
+        if command -v sudo >/dev/null 2>&1; then
+            SUDO_CMD="sudo"
+        elif ! command -v brew >/dev/null 2>&1; then
+            # O brew é a exceção: ele instala sem root, na pasta do próprio usuário
+            log_err "É preciso root ou sudo para instalar:${1}"
+            exit 1
+        fi
+    fi
+}
+
 install_packages() {
     MISSING_PKGS=""
 
@@ -262,15 +278,7 @@ install_packages() {
 
     log_info "Instalando pacotes ausentes:${MISSING_PKGS}"
 
-    SUDO_CMD=""
-    if [ "$(id -u)" -ne 0 ]; then
-        if command -v sudo >/dev/null 2>&1; then
-            SUDO_CMD="sudo"
-        elif ! command -v brew >/dev/null 2>&1; then
-            log_err "É preciso root ou sudo para instalar:${MISSING_PKGS}"
-            exit 1
-        fi
-    fi
+    resolve_sudo "$MISSING_PKGS"
 
     if command -v apt-get >/dev/null 2>&1; then
         $SUDO_CMD apt-get update
@@ -849,6 +857,10 @@ main() {
     if [ -z "$CHANGES" ]; then
         log_ok "Nada a alterar: tudo já está instalado e configurado."
         return 0
+    fi
+    # Sem como instalar o que falta, melhor saber antes de a pessoa responder "sim"
+    if [ -n "$PLAN_PKGS" ]; then
+        resolve_sudo "$PLAN_PKGS"
     fi
     confirm_changes
 
