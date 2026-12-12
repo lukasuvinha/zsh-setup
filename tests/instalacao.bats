@@ -725,3 +725,27 @@ linhas_one_liner() {
         [[ "$linha" == "("*")" ]]
     done < <(linhas_one_liner)
 }
+
+# --- Limites de tempo na rede -----------------------------------------------------
+
+@test "[S9] o curl tem limite de conexão, de duração total e tenta de novo em falha passageira" {
+    run run_lib 'install_oh_my_zsh'
+    [ "$status" -eq 0 ]
+    grep -q -- '--connect-timeout' "$LOG/curl"
+    grep -q -- '--max-time' "$LOG/curl"
+    grep -q -- '--retry' "$LOG/curl"
+}
+
+@test "[S9] o git não fica esperando senha nem conexão parada" {
+    real_git="$(command -v git)"
+    stub git <<STUB
+echo "\$GIT_TERMINAL_PROMPT \$GIT_HTTP_LOW_SPEED_LIMIT \$GIT_HTTP_LOW_SPEED_TIME" >> "\$LOG/gitenv"
+exec "$real_git" "\$@"
+STUB
+    ref="$(make_repo "$SANDBOX/origem")"
+    run run_lib "install_custom_plugin p 'file://$SANDBOX/origem' $ref"
+    [ "$status" -eq 0 ]
+    # 0 = nunca pergunta usuário/senha; abandona se ficar abaixo de 1000 B/s por 30 s
+    grep -qx '0 1000 30' "$LOG/gitenv"
+    ! grep -vqx '0 1000 30' "$LOG/gitenv"
+}

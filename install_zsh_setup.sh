@@ -91,6 +91,14 @@ REF_AUTOSUGGESTIONS="85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5"
 REF_COMPLETIONS="cd09686037aaaaf5fa13f820d69461f98fa7b6fe"
 REF_SYNTAX_HIGHLIGHTING="71cc62871d79f0e68bfd6ccecbc624bb1a0ebbc2"
 
+# Limites de rede: sem eles, uma conexão que "pendura" deixa o script esperando para
+# sempre. Exportadas para valer também para o git que o instalador do Oh My Zsh usa.
+#   GIT_TERMINAL_PROMPT=0   nunca fica esperando usuário e senha digitados
+#   LOW_SPEED_*             desiste se a velocidade ficar abaixo de 1000 B/s por 30 s
+export GIT_TERMINAL_PROMPT=0
+export GIT_HTTP_LOW_SPEED_LIMIT=1000
+export GIT_HTTP_LOW_SPEED_TIME=30
+
 # Marcadores do trecho do ~/.zshrc que o script controla
 BLOCK_BEGIN="# >>> zsh-setup >>>"
 BLOCK_END="# <<< zsh-setup <<<"
@@ -326,7 +334,7 @@ install_oh_my_zsh() {
 
     # O download fica em variável porque em `sh -c "$(curl ...)"` o erro do curl
     # se perde: o sh recebe texto vazio e termina com sucesso.
-    if ! INSTALLER="$(curl -fsSL "$INSTALLER_URL")" || [ -z "$INSTALLER" ]; then
+    if ! INSTALLER="$(curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 "$INSTALLER_URL")" || [ -z "$INSTALLER" ]; then
         log_err "Falha ao baixar o instalador do Oh My Zsh. Verifique a rede e rode de novo."
         exit 1
     fi
