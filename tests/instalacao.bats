@@ -1292,3 +1292,65 @@ STUB
     [ "$(sed -n 2p "$LOG/sudo")" = "-v" ]
     grep -q 'install -y curl' "$LOG/apt"
 }
+
+# --- Auditoria da fase 4: ferramenta presente mas com defeito ----------------------------------
+# F1: um awk que existe, devolve vazio e sai com status 0 fazia o script trocar o .zshrc do
+# usuário por um arquivo de 0 bytes. O resultado é conferido antes de trocar qualquer coisa.
+
+# .zshrc já gerenciado, com uma linha do usuário depois do bloco
+zshrc_com_bloco_e_linha_do_usuario() {
+    run_lib 'configure_zshrc'
+    echo 'minha linha importante' >> "$FAKE_HOME/.zshrc"
+    cp "$FAKE_HOME/.zshrc" "$SANDBOX/zshrc-original"
+}
+
+@test "[F1] awk que devolve vazio e sai com sucesso: erro claro, .zshrc intacto e sem backup" {
+    zshrc_com_bloco_e_linha_do_usuario
+    rm "$TOOLS/awk"
+    stub awk <<'STUB'
+exit 0
+STUB
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"awk"* ]]
+    [[ "$output" == *"Nada foi alterado"* ]]
+    cmp -s "$FAKE_HOME/.zshrc" "$SANDBOX/zshrc-original"
+    [ "$(ls -A "$FAKE_HOME" | grep -c backup)" -eq 0 ]
+}
+
+@test "[F1] awk que perde as linhas do usuário (só imprime o bloco) também é barrado" {
+    zshrc_com_bloco_e_linha_do_usuario
+    rm "$TOOLS/awk"
+    # o awk do script recebe -v block=ARQUIVO; este falso imprime só esse arquivo
+    stub awk <<'STUB'
+for a in "$@"; do case "$a" in block=*) f="${a#block=}" ;; esac; done
+cat "$f"
+STUB
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Nada foi alterado"* ]]
+    cmp -s "$FAKE_HOME/.zshrc" "$SANDBOX/zshrc-original"
+}
+
+@test "[F1] awk que duplica o arquivo também é barrado" {
+    zshrc_com_bloco_e_linha_do_usuario
+    rm "$TOOLS/awk"
+    # o último argumento do awk do script é o arquivo de entrada; este falso o imprime 2 vezes
+    stub awk <<'STUB'
+for a in "$@"; do f="$a"; done
+cat "$f" "$f"
+STUB
+    run run_lib 'for_each_plugin() { :; }; main --sim </dev/null'
+    [ "$status" -ne 0 ]
+    cmp -s "$FAKE_HOME/.zshrc" "$SANDBOX/zshrc-original"
+}
+
+@test "[F1] com o awk de verdade, a linha do usuário continua no .zshrc depois da reescrita" {
+    zshrc_com_bloco_e_linha_do_usuario
+    sed -i 's/^ZSH_THEME=.*/ZSH_THEME="outro"/' "$FAKE_HOME/.zshrc"
+    run run_lib 'configure_zshrc'
+    [ "$status" -eq 0 ]
+    grep -qx 'minha linha importante' "$FAKE_HOME/.zshrc"
+    grep -q "ZSH_THEME=\"bira\"" "$FAKE_HOME/.zshrc"
+}

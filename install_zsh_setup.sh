@@ -699,6 +699,12 @@ inspect_zshrc() {
     fi
 }
 
+# Conta as linhas de um arquivo (0 para arquivo vazio). `grep -c ""` sai com status 1 quando
+# o resultado é zero, e isso derrubaria o script por causa do `set -e`; daí o `|| true`.
+count_lines() {
+    grep -c '' "$1" || true
+}
+
 # Monta no arquivo $1 o conteúdo que o .zshrc deveria ter (não altera o .zshrc)
 build_zshrc() {
     BLOCK_TMP="$(mktemp)"
@@ -709,6 +715,19 @@ build_zshrc() {
             $0 == end   { skip = 0; next }
             !skip
         ' "$TARGET_FILE" >"$1"
+
+        # Confere o resultado do awk antes de qualquer troca. Um awk com defeito pode sair
+        # com status 0 e entregar um arquivo vazio, cortado ou duplicado, e o status sozinho
+        # não avisa. A conta é exata: linhas do arquivo atual, menos as do bloco antigo,
+        # mais as do bloco novo. Se não bater, para sem tocar no .zshrc.
+        EXPECTED_LINES=$(($(count_lines "$TARGET_FILE") - (END_LINE - BEGIN_LINE + 1) + $(count_lines "$BLOCK_TMP")))
+        GOT_LINES="$(count_lines "$1")"
+        if [ "$GOT_LINES" -ne "$EXPECTED_LINES" ]; then
+            rm -f "$BLOCK_TMP"
+            log_err "O awk gerou um ${ZSHRC_FILE} com ${GOT_LINES} linhas, mas eram esperadas ${EXPECTED_LINES}. O awk deste sistema não está se comportando como deveria."
+            log_err "Nada foi alterado."
+            exit 1
+        fi
     else
         {
             cat "$BLOCK_TMP"
