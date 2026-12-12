@@ -125,7 +125,7 @@ Instalação de ponta a ponta num container descartável, como usuário comum co
 sh tests/e2e-container.sh ubuntu:24.04
 ```
 
-O mesmo teste roda em outras distribuições, trocando a imagem: `debian:stable`, `fedora:latest`, `opensuse/tumbleweed`, `opensuse/leap`, `archlinux:latest` e `linuxmintd/mint23-amd64`. Atenção ao espaço em disco: a imagem do Mint ocupa mais de 3 GB.
+O mesmo teste roda em outras distribuições, trocando a imagem: `debian:stable`, `fedora:latest`, `opensuse/tumbleweed`, `opensuse/leap`, `archlinux:latest` e `linuxmintd/mint23-amd64`. Atenção ao espaço em disco: a imagem do Mint ocupa mais de 3 GB. Por isso o teste confere o espaço livre antes de baixar e recusa se for pouco (4000 MB para imagem nova, 800 MB para uma que já está no Docker). Para trocar o limite, use `E2E_MIN_FREE_MB=<megabytes> sh tests/e2e-container.sh <imagem>`.
 
 O GitHub Actions (`.github/workflows/ci.yml`) roda os dois em cada pull request: `shellcheck` e `bats`, e a instalação completa em Ubuntu 22.04 e 24.04, Debian, Linux Mint 23, Fedora, Arch Linux e openSUSE (Tumbleweed e Leap), com as imagens fixadas pelo digest.
 

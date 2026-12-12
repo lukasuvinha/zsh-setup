@@ -1,0 +1,75 @@
+# Testes da guarda de espaço em disco do tests/e2e-container.sh.
+# O `docker` e o `df` aqui são falsos: nada é baixado nem executado de verdade.
+# Por que existe: ao baixar a imagem do Linux Mint 23 (3,4 GB) num servidor com o disco a
+# 99%, o espaço livre chegou a 0 MB e derrubou serviços que rodavam na mesma máquina.
+
+E2E="${E2E_UNDER_TEST:-${BATS_TEST_DIRNAME}/e2e-container.sh}"
+
+setup() {
+    STUBS="${BATS_TEST_TMPDIR}/stubs"
+    LOG="${BATS_TEST_TMPDIR}/log"
+    mkdir -p "$STUBS" "$LOG" "${BATS_TEST_TMPDIR}/dockerroot"
+    cat > "${STUBS}/docker" <<STUB
+#!/bin/sh
+case "\$1" in
+    info) echo "${BATS_TEST_TMPDIR}/dockerroot" ;;
+    image) exit "\${FAKE_IMAGEM_LOCAL:-1}" ;;
+    run) echo "run \$*" >> "${LOG}/docker-run" ;;
+esac
+STUB
+    cat > "${STUBS}/df" <<'STUB'
+#!/bin/sh
+echo "Filesystem 1024-blocks Used Available Capacity Mounted"
+echo "/dev/x 100000000 90000000 ${FAKE_LIVRE_KB:-} 99% /"
+STUB
+    chmod +x "${STUBS}/docker" "${STUBS}/df"
+    export PATH="${STUBS}:${PATH}"
+}
+
+# 1000 MB livres = 1024000 KB
+@test "[F4] imagem ainda não baixada e pouco espaço livre: recusa sem rodar o docker run" {
+    FAKE_LIVRE_KB=1024000 run sh "$E2E" ubuntu:24.04
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"espaço"* ]]
+    [[ "$output" == *"E2E_MIN_FREE_MB"* ]]
+    [ ! -e "$LOG/docker-run" ]
+}
+
+@test "[F4] imagem ainda não baixada e bastante espaço livre: roda" {
+    FAKE_LIVRE_KB=6144000 run sh "$E2E" ubuntu:24.04
+    [ "$status" -eq 0 ]
+    [ -e "$LOG/docker-run" ]
+}
+
+@test "[F4] imagem que já está no Docker precisa de menos espaço: 1000 MB bastam" {
+    FAKE_IMAGEM_LOCAL=0 FAKE_LIVRE_KB=1024000 run sh "$E2E" ubuntu:24.04
+    [ "$status" -eq 0 ]
+    [ -e "$LOG/docker-run" ]
+}
+
+@test "[F4] imagem que já está no Docker, mas com muito pouco espaço: recusa" {
+    FAKE_IMAGEM_LOCAL=0 FAKE_LIVRE_KB=512000 run sh "$E2E" ubuntu:24.04
+    [ "$status" -ne 0 ]
+    [ ! -e "$LOG/docker-run" ]
+}
+
+@test "[F4] E2E_MIN_FREE_MB permite escolher o limite, conscientemente" {
+    E2E_MIN_FREE_MB=500 FAKE_LIVRE_KB=1024000 run sh "$E2E" ubuntu:24.04
+    [ "$status" -eq 0 ]
+    [ -e "$LOG/docker-run" ]
+}
+
+@test "[F4] se não der para medir o espaço, recusa (na dúvida, não baixa)" {
+    FAKE_LIVRE_KB="" run sh "$E2E" ubuntu:24.04
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"espaço"* ]]
+    [ ! -e "$LOG/docker-run" ]
+}
+
+@test "[F4] E2E_MIN_FREE_MB com lixo (não numérico) é recusado com mensagem clara" {
+    E2E_MIN_FREE_MB='1; touch pwned' FAKE_LIVRE_KB=6144000 run sh "$E2E" ubuntu:24.04
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"E2E_MIN_FREE_MB"* ]]
+    [ ! -e "$LOG/docker-run" ]
+    [ ! -e pwned ]
+}
