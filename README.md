@@ -36,8 +36,10 @@ Para autorizar sem pergunta, use `--sim`:
 
 Pré-requisito: `curl` instalado.
 
+O comando baixa o script para uma pasta temporária e só o executa se o download deu certo. Assim, uma falha de rede para tudo com erro, em vez de não fazer nada em silêncio.
+
 ```bash
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/lukasuvinha/zsh-setup/main/install_zsh_setup.sh)"
+(d="$(mktemp -d)" && curl -fsSL -o "$d/install_zsh_setup.sh" https://raw.githubusercontent.com/lukasuvinha/zsh-setup/main/install_zsh_setup.sh && sh "$d/install_zsh_setup.sh")
 ```
 
 ### Execução local (clonando ou após editar)
@@ -63,13 +65,13 @@ git pull
 Sem clonar, rode o comando abaixo. Ele busca a versão mais recente do script, mostra o que mudaria e pergunta antes de alterar:
 
 ```bash
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/lukasuvinha/zsh-setup/main/install_zsh_setup.sh)"
+(d="$(mktemp -d)" && curl -fsSL -o "$d/install_zsh_setup.sh" https://raw.githubusercontent.com/lukasuvinha/zsh-setup/main/install_zsh_setup.sh && sh "$d/install_zsh_setup.sh")
 ```
 
-Para atualizar sem pergunta, acrescente `-- --sim` ao final:
+Para atualizar sem pergunta, o mesmo comando com `--sim` no final:
 
 ```bash
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/lukasuvinha/zsh-setup/main/install_zsh_setup.sh)" -- --sim
+(d="$(mktemp -d)" && curl -fsSL -o "$d/install_zsh_setup.sh" https://raw.githubusercontent.com/lukasuvinha/zsh-setup/main/install_zsh_setup.sh && sh "$d/install_zsh_setup.sh" --sim)
 ```
 
 Isso atualiza os plugins e o trecho do `~/.zshrc` controlado pelo script. O Oh My Zsh se atualiza à parte, com `omz update`.

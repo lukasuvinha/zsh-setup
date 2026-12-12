@@ -687,3 +687,41 @@ roda_com_home() {
         done
     done
 }
+
+# --- One-liner do README --------------------------------------------------------
+
+# Pega do próprio README as linhas de instalação rápida (a que está escrita é a testada)
+linhas_one_liner() {
+    grep -E 'mktemp -d.*install_zsh_setup\.sh' "${ROOT_DIR}/README.md"
+}
+
+@test "[A1] o README não usa \$(curl ...) dentro de sh -c, onde a falha do curl some" {
+    ! grep -nE 'sh -c "\$\(curl' "${ROOT_DIR}/README.md"
+    [ "$(linhas_one_liner | wc -l)" -ge 2 ]
+}
+
+@test "[A1] one-liner do README: se o download falha, nada é executado e o status é de erro" {
+    # sem esta checagem o laço não rodaria (e o teste passaria sem testar nada) se o README mudasse
+    [ "$(linhas_one_liner | wc -l)" -ge 2 ]
+    while IFS= read -r linha; do
+        FAKE_CURL=fail run in_sandbox sh -c "$linha"
+        [ "$status" -ne 0 ]
+        [[ "$output" != *EXECUTOU* ]]
+    done < <(linhas_one_liner)
+}
+
+@test "[A1] one-liner do README: com download ok, executa o script baixado e repassa --sim" {
+    primeira="$(linhas_one_liner | head -n1)"
+    FAKE_CURL=script run in_sandbox sh -c "$primeira"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *EXECUTOU* ]]
+    ultima="$(linhas_one_liner | tail -n1)"
+    [[ "$ultima" == *" --sim)" ]]
+}
+
+@test "[A1] one-liner do README não deixa variável solta no shell de quem copiou" {
+    [ "$(linhas_one_liner | wc -l)" -ge 2 ]
+    while IFS= read -r linha; do
+        [[ "$linha" == "("*")" ]]
+    done < <(linhas_one_liner)
+}
