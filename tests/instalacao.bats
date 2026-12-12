@@ -882,3 +882,27 @@ STUB
     [[ "$output" == *"é uma pasta"* ]]
     [ "$(ls -A "$FAKE_HOME/.zshrc")" = "dentro" ]
 }
+
+# --- Cenários do teste em containers Ubuntu (itens 2 e 3) -----------------------------
+
+@test "[item 2] duas execuções seguidas em .zshrc alheio geram exatamente 1 backup" {
+    echo 'conteudo alheio' > "$FAKE_HOME/.zshrc"
+    run run_lib "$FAKES; main --sim"
+    [ "$status" -eq 0 ]
+    FAKE_SHELL=/bin/zsh run run_lib "$FAKES; main --sim"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Nada a alterar"* ]]
+    [ "$(find "$FAKE_HOME" -maxdepth 1 -name '.zshrc.backup.*' | wc -l)" -eq 1 ]
+    grep -qx 'conteudo alheio' "$FAKE_HOME"/.zshrc.backup.*
+}
+
+@test "[item 3] shell já é zsh no mesmo caminho: não chama o chsh, mesmo sem USER e SHELL" {
+    zsh_path="$(in_sandbox sh -c 'command -v zsh')"
+    # env -i já remove USER e SHELL; o teste garante que o script não depende deles
+    FAKE_SHELL="$zsh_path" run in_sandbox sh -c 'echo "USER=${USER:-vazio} SHELL=${SHELL:-vazio}"'
+    [ "$output" = "USER=vazio SHELL=vazio" ]
+    FAKE_SHELL="$zsh_path" run run_lib 'set_default_shell'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"já é o seu shell padrão"* ]]
+    [ ! -e "$LOG/chsh" ]
+}
